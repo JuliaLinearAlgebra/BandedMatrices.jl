@@ -138,9 +138,17 @@ lmul!(C::Cholesky{<:Any,<:AbstractBandedMatrix}, B::AbstractVecOrMat) =
 ArrayLayouts._cholesky(::Union{SymmetricLayout{<:AbstractBandedLayout},HermitianLayout{<:AbstractBandedLayout}}, ax, A, ::Val{false}=Val(false); check::Bool = true) =
     cholesky!(cholcopy(A); check = check)
 
-cholcopy(A::RealHermSymComplexHerm{<:Any,<:BandedMatrix}) =
-    copyto!(similar(A, LinearAlgebra.choltype(A)), A)
-cholcopy(A::RealHermSymComplexHerm{<:Any,<:SubArray{<:Number, 2, <:BandedMatrix}}) =
-    copyto!(similar(A, LinearAlgebra.choltype(A)), A)
+# Only the triangle given by uplo is stored, so that no entries of the factor are left
+# undefined (e.g. stored upper bands of Symmetric(M, :L) with BigFloat entries).
+function cholcopy(A::RealHermSymComplexHerm{<:Any,<:Union{BandedMatrix,SubArray{<:Number, 2, <:BandedMatrix}}})
+    uplo = symmetricuplo(A)
+    b = bandwidth(A)
+    P = parent(A)
+    B = BandedMatrix{LinearAlgebra.choltype(A)}(undef, size(A), uplo == 'U' ? (0, b) : (b, 0))
+    for j in axes(B,2), i in colrange(B,j)
+        B[i,j] = P[i,j]
+    end
+    A isa Symmetric ? Symmetric(B, Symbol(uplo)) : Hermitian(B, Symbol(uplo))
+end
 # cholesky(A::Hermitian{T,<:BandedMatrix{T}},
 #     ::Val{false}=Val(false); check::Bool = true) where T = cholesky!(cholcopy(A); check = check)
