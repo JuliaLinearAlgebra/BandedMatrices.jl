@@ -385,6 +385,21 @@ end
         @test Ac\b ≈ A\b
     end
 
+    @testset ":L with stored upper bands" begin
+        for T in (Float64, ComplexF64, BigFloat)
+            Sym = T <: Complex ? Hermitian : Symmetric
+            M = BandedMatrix(0 => fill(T(4), 10), 1 => fill(T(2), 9), -1 => fill(T(1), 9), 2 => fill(T(3), 8))
+            A = Sym(M, :L)
+            Ac = cholesky(A)
+            @test Ac.uplo == 'L'
+            @test Matrix(Ac.L) ≈ cholesky(Matrix(A)).L
+            b = rand(T, size(A,1))
+            @test Ac\b ≈ Matrix(A)\b
+            B = rand(T, size(A,1), 2)
+            @test Ac\B ≈ Matrix(A)\B
+        end
+    end
+
     let T = ComplexF64
         A = Hermitian(BandedMatrix(0 => one(T) ./ [12, 6, 6, 6, 12],
                                    1 => ones(T,4) ./ 24))
@@ -422,7 +437,7 @@ end
         n = 20
         for T in (Float64, Float32, ComplexF64, BigFloat)
             Sym = T <: Complex ? Hermitian : Symmetric
-            for (uplo, lu) in ((:U, (2,2)), (:U, (0,2)), (:L, (2,0)))
+            for (uplo, lu) in ((:U, (2,2)), (:U, (0,2)), (:L, (2,2)), (:L, (2,0)))
                 B0 = brand(T, n, n, lu...)
                 A = Sym(BandedMatrix(B0 + B0' + 2n*I, lu), uplo)
                 C = cholesky(A)

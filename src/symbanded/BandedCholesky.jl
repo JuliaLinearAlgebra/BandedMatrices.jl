@@ -7,7 +7,9 @@ end
 
 function banded_chol!(::BandedColumns{DenseColumnMajor},
                       A::AbstractMatrix{T}, ::Type{LowerTriangular}) where T<:BlasFloat
-    _, info = pbtrf!('L', size(A, 1), bandwidth(A,1), bandeddata(A))
+    # LAPACK expects the diagonal in the first row of the band storage for 'L',
+    # so skip any stored upper bands
+    _, info = pbtrf!('L', size(A, 1), bandwidth(A,1), bandeddata(LowerTriangular(A)))
     LowerTriangular(A), info
 end
 
@@ -74,7 +76,7 @@ function _ldiv!(::BandedColumns{DenseColumnMajor}, ::AbstractStridedLayout,
     if A.uplo == 'U'
         pbtrs!('U', size(A, 1), bandwidth(A.factors,2), bandeddata(A.factors), B)
     else
-        pbtrs!('L', size(A, 1), bandwidth(A.factors,1), bandeddata(A.factors), B)
+        pbtrs!('L', size(A, 1), bandwidth(A.factors,1), bandeddata(LowerTriangular(A.factors)), B)
     end
     B
 end
