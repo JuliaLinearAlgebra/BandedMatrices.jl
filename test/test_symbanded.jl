@@ -385,6 +385,21 @@ end
         @test Ac\b ≈ A\b
     end
 
+    @testset ":L with stored upper bands" begin
+        for T in (Float64, ComplexF64, BigFloat)
+            Sym = T <: Complex ? Hermitian : Symmetric
+            M = BandedMatrix(0 => fill(T(4), 10), 1 => fill(T(2), 9), -1 => fill(T(1), 9), 2 => fill(T(3), 8))
+            A = Sym(M, :L)
+            Ac = cholesky(A)
+            @test Ac.uplo == 'L'
+            @test Matrix(Ac.L) ≈ cholesky(Matrix(A)).L
+            b = rand(T, size(A,1))
+            @test Ac\b ≈ Matrix(A)\b
+            B = rand(T, size(A,1), 2)
+            @test Ac\B ≈ Matrix(A)\B
+        end
+    end
+
     let T = ComplexF64
         A = Hermitian(BandedMatrix(0 => one(T) ./ [12, 6, 6, 6, 12],
                                    1 => ones(T,4) ./ 24))
@@ -416,6 +431,39 @@ end
         @test cc isa Symmetric{Float64, typeof(B)}
         @test chol.U ≈ cholesky(Matrix(B)).U
         @test cc == B
+    end
+
+    @testset "lmul!" begin
+        n = 20
+        for T in (Float64, Float32, ComplexF64, BigFloat)
+            Sym = T <: Complex ? Hermitian : Symmetric
+            for (uplo, lu) in ((:U, (2,2)), (:U, (0,2)), (:L, (2,2)), (:L, (2,0)))
+                B0 = brand(T, n, n, lu...)
+                A = Sym(BandedMatrix(B0 + B0' + 2n*I, lu), uplo)
+                C = cholesky(A)
+                @test C isa Cholesky{T,<:BandedMatrix{T}}
+                @test C.uplo == string(uplo)[1]
+                AM = Matrix(A)
+                x = rand(T, n)
+                X = rand(T, n, 3)
+                @test lmul!(C, copy(x)) ≈ AM * x
+                @test lmul!(C, copy(X)) ≈ AM * X
+                Y = copy(X)
+                @test lmul!(C, view(Y, :, 2)) ≈ AM * X[:, 2]
+                y = rand(T, 2n)
+                ỹ = y[1:2:end]
+                @test lmul!(C, view(y, 1:2:2n)) ≈ AM * ỹ
+                @test lmul!(C, copy(x)) isa Vector{T}
+                if T <: LinearAlgebra.BlasFloat
+                    lmul!(C, x); lmul!(C, X)
+                    @test @allocated(lmul!(C, x)) == 0
+                    @test @allocated(lmul!(C, X)) == 0
+                end
+            end
+        end
+        C = cholesky(Symmetric(BandedMatrix(0 => fill(4.0, 5), 1 => ones(4))))
+        @test lmul!(C, ComplexF64[1:5;]) ≈ Matrix(C) * (1:5)
+        @test_throws DimensionMismatch lmul!(C, rand(4))
     end
 end
 
