@@ -91,6 +91,46 @@ ldiv!(A::Cholesky{T,<:AbstractBandedMatrix}, B::StridedVecOrMat{T}) where T<:Bla
     _ldiv!(MemoryLayout(typeof(A.factors)), MemoryLayout(typeof(B)), A, B)
 
 
+# lmul!: B ← A*B where A = U'U or A = LL'
+function banded_chol_lmul!(::BandedColumns{DenseColumnMajor}, ::AbstractStridedLayout,
+                           C::Cholesky{T}, B::AbstractVecOrMat{T}) where T<:BlasFloat
+    F = C.factors
+    n = size(F, 1)
+    size(B, 1) == n || throw(DimensionMismatch(LazyString("right hand side B needs first dimension of size ", n, ", has size ", size(B, 1))))
+    if C.uplo == 'U'
+        u = bandwidth(F, 2)
+        D = bandeddata(UpperTriangular(F))
+        for j in axes(B, 2)
+            b = view(B, :, j)
+            tbmv!('U', 'N', 'N', n, u, D, b)
+            tbmv!('U', 'C', 'N', n, u, D, b)
+        end
+    else
+        l = bandwidth(F, 1)
+        D = bandeddata(LowerTriangular(F))
+        for j in axes(B, 2)
+            b = view(B, :, j)
+            tbmv!('L', 'C', 'N', n, l, D, b)
+            tbmv!('L', 'N', 'N', n, l, D, b)
+        end
+    end
+    B
+end
+
+function banded_chol_lmul!(_, _, C::Cholesky, B::AbstractVecOrMat)
+    if C.uplo == 'U'
+        U = UpperTriangular(C.factors)
+        lmul!(U', lmul!(U, B))
+    else
+        L = LowerTriangular(C.factors)
+        lmul!(L, lmul!(L', B))
+    end
+end
+
+lmul!(C::Cholesky{<:Any,<:AbstractBandedMatrix}, B::AbstractVecOrMat) =
+    banded_chol_lmul!(MemoryLayout(typeof(C.factors)), MemoryLayout(typeof(B)), C, B)
+
+
 
 # For some bizarre reason this isnt in LinearAlgebra
 ArrayLayouts._cholesky(::Union{SymmetricLayout{<:AbstractBandedLayout},HermitianLayout{<:AbstractBandedLayout}}, ax, A, ::Val{false}=Val(false); check::Bool = true) =
