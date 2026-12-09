@@ -6,7 +6,9 @@ using SparseArrays, FillArrays
 import SparseArrays: sparse
 
 function sparse(B::BandedMatrix)
-	sparse(_banded_rowval(B), _banded_colval(B), _banded_nzval(B), size(B)...)
+	# the band storage can hold zeros (inside the bandwidths, or padding outside the
+	# matrix): do not store them, as sparse(Matrix(B)) does not
+	dropzeros!(sparse(_banded_rowval(B), _banded_colval(B), _banded_nzval(B), size(B)...))
 end
 
 function BandedMatrices.bandwidths(A::SparseMatrixCSC)
