@@ -432,6 +432,14 @@ include("mymatrix.jl")
         @testset "banded -> sparse" begin
             B = brand(5,5,1,1)
             @test Matrix(sparse(B)) == Matrix(B)
+            # zeros in the bands are not stored (#482)
+            for A in (BandedMatrix(1 => 1:3), BandedMatrix(1 => 1:3, -1 => 3:5),
+                      BandedMatrix(-5 => 1:3, -3 => 1:5, 0 => 1:8, 3 => 1:5, 5 => 1:3),
+                      BandedMatrix(0 => [1, 0, 2]), brand(6,4,2,3), brand(4,6,3,2))
+                S = sparse(A)
+                @test S == sparse(Matrix(A))
+                @test nnz(S) == nnz(sparse(Matrix(A)))
+            end
         end
 
         @testset "abstract ambiguity" begin
