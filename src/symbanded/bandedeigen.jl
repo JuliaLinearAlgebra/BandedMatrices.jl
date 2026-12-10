@@ -24,11 +24,20 @@ eigvals!(A::RealHermSymComplexHerm{<:Real,<:BandedMatrix}, vl::Real, vu::Real) =
 _eigvals!(A::RealHermSymComplexHerm{<:Real,<:BandedMatrix}, args...) =
     eigvals!(tridiagonalize!(A), args...)
 
+# Generalized eigensolvers reduce A in place, then solve the reduced problem.
+function _eigen_workspace(A)
+    B = _include_diagonal(parent(A), A.uplo)
+    B === parent(A) && return A
+    wrap = A isa Symmetric ? Symmetric : Hermitian
+    return wrap(B, Symbol(A.uplo))
+end
+
 function _copy_bandedsym(A, B)
-    if bandwidth(A) >= bandwidth(B)
-        copy(A)
+    padded = _eigen_workspace(A)
+    if bandwidth(padded) >= bandwidth(B)
+        padded === A ? copy(A) : padded
     else
-        copyto!(similar(B), A)
+        copyto!(similar(B), padded)
     end
 end
 
@@ -38,6 +47,7 @@ function eigvals(A::HermOrSym{<:Any,<:BandedMatrix}, B::HermOrSym{<:Any,<:Banded
 end
 
 function eigvals!(A::HermOrSym{T,<:BandedMatrix{T}}, B::HermOrSym{T,<:BandedMatrix{T}}) where T<:BlasReal
+    A = _eigen_workspace(A)
     n = size(A, 1)
     @assert n == size(B, 1)
     @assert A.uplo == B.uplo
@@ -56,6 +66,7 @@ function eigvals!(A::HermOrSym{T,<:BandedMatrix{T}}, B::HermOrSym{T,<:BandedMatr
 end
 
 function eigvals!(A::Hermitian{T,<:BandedMatrix{T}}, B::Hermitian{T,<:BandedMatrix{T}}) where T<:BlasComplex
+    A = _eigen_workspace(A)
     n = size(A, 1)
     @assert n == size(B, 1)
     @assert A.uplo == B.uplo
@@ -135,31 +146,30 @@ eigen!(A::HermOrSym{T,<:BandedMatrix{T}}, vl::Real, vu::Real) where T<:BlasFloat
 
 function _eigen!(A::HermOrSym{T,<:BandedMatrix{T}}, args...) where T<:BlasReal
     N = size(A, 1)
-    KD = bandwidth(A)
     D = Vector{T}(undef, N)
     E = Vector{T}(undef, N-1)
     G = Vector{Givens{T}}(undef, 0)
     WORK = Vector{T}(undef, N)
     AB = symbandeddata(A)
-    sbtrd!('V', A.uplo, N, KD, AB, D, E, G, WORK)
+    sbtrd!('V', A.uplo, N, size(AB, 1) - 1, AB, D, E, G, WORK)
     Λ, Q = eigen!(SymTridiagonal(D, E), args...)
     Eigen(Λ, BandedEigenvectors(G, Q, similar(Q, size(Q,1))))
 end
 
 function _eigen!(A::Hermitian{T,<:BandedMatrix{T}}, args...) where T <: BlasComplex
     N = size(A, 1)
-    KD = bandwidth(A)
     D = Vector{real(T)}(undef, N)
     E = Vector{real(T)}(undef, N-1)
     Q = Matrix{T}(undef, N, N)
     WORK = Vector{T}(undef, N)
     AB = hermbandeddata(A)
-    hbtrd!('V', A.uplo, N, KD, AB, D, E, Q, WORK)
+    hbtrd!('V', A.uplo, N, size(AB, 1) - 1, AB, D, E, Q, WORK)
     Λ, W = eigen!(SymTridiagonal(D, E), args...)
     Eigen(Λ, Q * W)
 end
 
 function eigen!(A::HermOrSym{T,<:BandedMatrix{T}}, B::HermOrSym{T,<:BandedMatrix{T}}) where T <: BlasReal
+    A = _eigen_workspace(A)
     isdiag(A) || isdiag(B) || symmetricuplo(A) == symmetricuplo(B) || throw(ArgumentError("uplo of matrices do not match"))
     S = splitcholesky!(B)
     N = size(A, 1)
@@ -176,6 +186,7 @@ function eigen!(A::HermOrSym{T,<:BandedMatrix{T}}, B::HermOrSym{T,<:BandedMatrix
 end
 
 function eigen!(A::Hermitian{T,<:BandedMatrix{T}}, B::Hermitian{T,<:BandedMatrix{T}}) where T <: BlasComplex
+    A = _eigen_workspace(A)
     isdiag(A) || isdiag(B) || symmetricuplo(A) == symmetricuplo(B) || throw(ArgumentError("uplo of matrices do not match"))
     splitcholesky!(B)
     N = size(A, 1)

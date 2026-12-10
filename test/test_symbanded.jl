@@ -10,6 +10,28 @@ using LinearAlgebra
 using Random
 using Test
 
+@testset "Implicit diagonal in symmetric band storage" begin
+    for (wrap, offdiag) in ((Symmetric, 2.0), (Hermitian, 2.0 + im)), dir in (1, -1)
+        A = BandedMatrix(dir => fill(offdiag, 5), 2dir => fill(offdiag, 4))
+        x = eltype(A).(1:6)
+        D = BandedMatrix(0 => x)
+        for uplo in (:U, :L)
+            S = wrap(A, uplo)
+            reference = wrap(Matrix(A), uplo)
+            @test eigvals(S) ≈ eigvals(reference)
+            @test S * x ≈ reference * x
+            @test eigvals(S, wrap(D, uplo)) ≈ eigvals(reference, wrap(Matrix(D), uplo))
+        end
+    end
+
+    for (dir, uplo) in ((1, :U), (-1, :L))
+        dest = BandedMatrix(dir => zeros(5))
+        src = BandedMatrix(dir => collect(1.0:5.0))
+        copyto!(Symmetric(dest, uplo), Symmetric(src, uplo))
+        @test Matrix(dest) == Matrix(src)
+    end
+end
+
 @testset "Symmetric" begin
     @testset "UnitRange" begin
         A = brand(100,100,3,2)

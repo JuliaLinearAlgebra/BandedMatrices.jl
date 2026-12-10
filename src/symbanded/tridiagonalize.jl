@@ -9,7 +9,7 @@ Works efficiently for `BandedMatrices`.
 function tridiagonalize(A::Union{Symmetric{<:Real},Hermitian}, d::Integer=0)
     m, n = size(A)
     m == n || throw(DimensionMismatch("matrix is not square: dimensions are $((m, n))"))
-    dmax = bandwidth(A) + 1
+    dmax = max(0, bandwidth(A)) + 1
     if d == 0
         d = min(n, dmax)
     end
@@ -90,7 +90,8 @@ function _tridiagonalize!(A::AbstractMatrix{T}, ::SymmetricLayout{<:BandedColumn
     e = Vector{T}(undef,n-1)
     Q = Matrix{T}(undef,0,0)
     work = Vector{T}(undef,n)
-    sbtrd!('N', symmetricuplo(A), size(A,1), bandwidth(A), symbandeddata(A), d, e, Q, work)
+    AB = symbandeddata(A)
+    sbtrd!('N', symmetricuplo(A), n, size(AB, 1) - 1, AB, d, e, Q, work)
     SymTridiagonal(d,e)
 end
 
@@ -100,7 +101,8 @@ function _tridiagonalize!(A::AbstractMatrix{T}, ::HermitianLayout{<:BandedColumn
     e = Vector{real(T)}(undef,n-1)
     Q = Matrix{T}(undef,0,0)
     work = Vector{T}(undef,n)
-    hbtrd!('N', symmetricuplo(A), size(A,1), bandwidth(A), hermbandeddata(A), d, e, Q, work)
+    AB = hermbandeddata(A)
+    hbtrd!('N', symmetricuplo(A), n, size(AB, 1) - 1, AB, d, e, Q, work)
     SymTridiagonal(d,e)
 end
 
