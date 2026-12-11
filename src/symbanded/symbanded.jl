@@ -55,12 +55,21 @@ bandwidth(A::HermOrSym) = ifelse(symmetricuplo(A) == 'U', bandwidth(parent(A),2)
 bandwidths(A::HermOrSym) = (bandwidth(A), bandwidth(A))
 
 
+# BLAS and LAPACK require storage for each band up to and including the diagonal.
+function _include_diagonal(B, uplo)
+    l, u = bandwidths(B)
+    min(l, u) >= 0 && return B
+    bands = uplo == 'U' ? (0, max(u, 0)) : (max(l, 0), 0)
+    return BandedMatrix(B, bands)
+end
+
 for (f,g) in [(:symbandeddata, :symmetricdata), (:hermbandeddata, :hermitiandata)]
     @eval function $f(A)
-        B = $g(A)
+        uplo = symmetricuplo(A)
+        B = _include_diagonal($g(A), uplo)
         l,u = bandwidths(B)
         D = bandeddata(B)
-        if symmetricuplo(A) == 'U'
+        if uplo == 'U'
             view(D, 1:u+1, :)
         else
             m = size(D,1)
@@ -122,7 +131,7 @@ function copyto!(A::Symmetric{<:Number,<:BandedMatrix}, B::Symmetric{<:Number,<:
     A .= zero(eltype(A))
     SAuplo = symmetricuplo(A)
     SBuplo = symmetricuplo(B)
-    if SAuplo == SBuplo
+    if SAuplo == SBuplo && min(bandwidths(parent(A))...) >= 0
         ASdata = symbandeddata(A)
         BSdata = symbandeddata(B)
         if SAuplo == 'L'
@@ -133,11 +142,11 @@ function copyto!(A::Symmetric{<:Number,<:BandedMatrix}, B::Symmetric{<:Number,<:
         end
     else
         Ap = parent(A)
-        Bp = parent(B)
+        Bp = SAuplo == SBuplo ? parent(B) : transpose(parent(B))
         if SAuplo == 'L'
-            LowerTriangular(Ap) .= LowerTriangular(transpose(Bp))
+            LowerTriangular(Ap) .= LowerTriangular(Bp)
         else
-            UpperTriangular(Ap) .= UpperTriangular(transpose(Bp))
+            UpperTriangular(Ap) .= UpperTriangular(Bp)
         end
     end
     return A
