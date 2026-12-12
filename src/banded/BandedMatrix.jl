@@ -849,7 +849,11 @@ end
 
 
 
+# gbbrd needs non-negative bandwidths: pad a negative bandwidth with explicit zero bands
+_gbbrd_bandwidths(A) = all(≥(0), bandwidths(A)) ? A : BandedMatrix(A, max.(bandwidths(A), 0))
+
 function _bidiagonalize!(A::AbstractMatrix{T}, M::BandedColumnMajor) where T
+    A = _gbbrd_bandwidths(A)
     m, n = size(A)
     mn = min(m, n)
     d = Vector{T}(undef, mn)
@@ -863,6 +867,7 @@ function _bidiagonalize!(A::AbstractMatrix{T}, M::BandedColumnMajor) where T
 end
 
 function _bidiagonalize!(A::AbstractMatrix{T}, M::BandedColumnMajor) where T <: Complex
+    A = _gbbrd_bandwidths(A)
     m, n = size(A)
     mn = min(m, n)
     d = Vector{real(T)}(undef, mn)

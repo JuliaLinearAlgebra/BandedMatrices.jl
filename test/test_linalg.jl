@@ -478,6 +478,19 @@ import BandedMatrices: BandedColumns, _BandedMatrix
         @test muladd!(0.0, A, B, 2.0, copy(A)) == 2A
         @test muladd!(0.0, B, A, 2.0, copy(A)) == 2A
     end
+
+    @testset "svdvals with a negative bandwidth (#481)" begin
+        B = BandedMatrix(1 => 1.0:3.0)
+        @test bandwidths(B) == (-1, 1)
+        @test svdvals(B) ≈ [3, 2, 1, 0]
+        @test svdvals(B) ≈ svdvals(BandedMatrix(1 => 1:3, 0 => zeros(4)))
+        @test svdvals(B * im) ≈ [3, 2, 1, 0]
+        for B in (BandedMatrix(-1 => 1.0:3.0), BandedMatrix((2 => [1.0, 2, 3, 4], 3 => [5.0, 6, 7]), (5, 6), (-2, 3)),
+                  BandedMatrix((-2 => Float32[1, 2, 3],), (5, 3), (2, -1)), BandedMatrix(Zeros(5, 4), (-2, 1)))
+            @test svdvals(B) ≈ svdvals(Matrix(B))
+            @test svdvals(complex(B)) ≈ svdvals(Matrix(B))
+        end
+    end
 end
 
 end # module
