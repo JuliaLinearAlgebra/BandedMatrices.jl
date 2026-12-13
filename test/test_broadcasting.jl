@@ -904,6 +904,22 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
         rmul!(A, 2)
         @test A == 2B
     end
+
+    @testset "broadcasting a dimension of length 1 (#473)" begin
+        A = BandedMatrix([1.0; 2.0;;], (1, 0))
+        for b in ([3.0], fill(3.0, 1, 1))
+            @test A .* b == b .* A == [3.0; 6.0;;]
+            @test bandwidths(A .* b) == (1, 0)
+        end
+        @test A * Diagonal([3.0]) == [3.0; 6.0;;]
+        @test A / Diagonal([2.0]) == [0.5; 1.0;;]
+
+        C = brand(5, 4, 2, 1)
+        for b in ([3.0], fill(3.0, 1, 1))
+            @test C .* b == b .* C == 3Matrix(C)
+            @test bandwidths(C .* b) == bandwidths(C)
+        end
+    end
 end
 
 end # module

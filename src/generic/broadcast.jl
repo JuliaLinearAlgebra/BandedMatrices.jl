@@ -473,7 +473,9 @@ end
 # matrix-vector broadcast
 ###############
 
+# an array of length 1 is repeated along every dimension, so it acts like a scalar
 _banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{AbstractVector{T},AbstractMatrix{V}}, _1, _2) where {T,V} =
+    length(A) == 1 ? _banded_broadcast!(dest, f, (only(A), B), _1, _2[2]) :
     _left_colvec_banded_broadcast!(dest, f, (A,B), _1, _2)
 
 function _left_colvec_banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{AbstractVecOrMat{T},AbstractMatrix{V}}, _1, _2) where {T,V}
@@ -524,6 +526,7 @@ function _left_colvec_banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{Ab
 end
 
 _banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{AbstractMatrix{T},AbstractVector{V}}, _1, _2) where {T,V} =
+    length(B) == 1 ? _banded_broadcast!(dest, f, (A, only(B)), _1, _2[1]) :
     _right_colvec_banded_broadcast!(dest, f, (A,B), _1, _2)
 
 function _right_colvec_banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{AbstractMatrix{T},AbstractVecOrMat{V}}, _1, _2) where {T,V}
@@ -724,10 +727,12 @@ function __banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{AbstractMatri
     iszero(z) || checkbroadcastband(dest, size(bc), (l,u))
     m,n = size(dest)
     if size(A) ≠ (m,n)
+        length(A) == 1 && return _banded_broadcast!(dest, f, (only(A), B), _1, _2[2])
         size(A,2) == 1 && return _left_colvec_banded_broadcast!(dest, f, (A,B), _1, _2)
         return _left_rowvec_banded_broadcast!(dest, f, (A,B), _1, _2)
     end
     if size(B) ≠ (m,n)
+        length(B) == 1 && return _banded_broadcast!(dest, f, (A, only(B)), _1, _2[1])
         size(B,2) == 1 && return _right_colvec_banded_broadcast!(dest, f, (A,B), _1, _2)
         return _right_rowvec_banded_broadcast!(dest, f, (A,B), _1, _2)
     end
@@ -963,10 +968,11 @@ _bcsize(A) = size(A)
 
 _broadcast_bandwidths(bnds) = bnds
 _broadcast_bandwidths(bnds, _) = bnds
-_broadcast_bandwidths((l,u), a::AbstractVector) = (bandwidth(a,1),u)
+# a dimension of size 1 is broadcast along, so it carries no band information
+_broadcast_bandwidths((l,u), a::AbstractVector) = (length(a) == 1 ? l : bandwidth(a,1), u)
 function __broadcast_bandwidths((l,u), A)
     sz = _bcsize(A)
-    (length(sz) == 1 || sz[2] == 1) && return (bandwidth(A,1),u)
+    (length(sz) == 1 || sz[2] == 1) && return (sz[1] == 1 ? l : bandwidth(A,1), u)
     sz[1] == 1 && return (l, bandwidth(A,2))
     bandwidths(A) # need to special case vector broadcasting
 end
