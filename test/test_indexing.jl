@@ -147,6 +147,12 @@ import BandedMatrices: rowstart, rowstop, colstart, colstop,
         # out of band
         @test_throws BandError a[1, 3] = 1
         @test_throws BandError a[3, 1] = 1
+        # the error describes the banded matrix, not its storage (#226)
+        err = try a[3, 1] = 1; catch e; e; end
+        @test err.A === a
+        @test err.i == -2
+        @test sprint(showerror, err) ==
+            "BandError: attempt to access $(typeof(a)) with bandwidths (1, 1) at band -2"
 
         # out of range
         @test_throws BoundsError a[0, 0] = 1

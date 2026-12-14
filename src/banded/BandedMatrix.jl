@@ -649,10 +649,17 @@ end
     end
 end
 
+@noinline throw_banderror(A, i) = throw(BandError(A, i))
+
 # scalar - integer - integer
 @inline function setindex!(A::BandedMatrix, v, k::Integer, j::Integer)
     @boundscheck checkbounds(A, k, j)
-    @inbounds banded_setindex!(A.data, A.l, A.u, v, k ,j)
+    if -A.l ≤ j-k ≤ A.u
+        @inbounds inbands_setindex!(A.data, A.u, v, k, j)
+    elseif !iszero(v)  # allow setting outside bands to zero
+        # A, not A.data: the error reports the bandwidths of A
+        throw_banderror(A, j-k)
+    end
     A
 end
 
