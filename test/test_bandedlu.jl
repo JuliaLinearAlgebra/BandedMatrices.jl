@@ -154,6 +154,14 @@ struct _foo <: Number end
         @test_throws BoundsError size(BLU,  0)
     end
 
+    @testset "element types LAPACK does not take (#121)" begin
+        A = BandedMatrix{BigFloat}(brand(5, 5, 1, 2) + 5I)
+        b = BigFloat[1:5;]
+        @test A \ b ≈ Matrix(A) \ b
+        @test_throws ArgumentError lu(A)
+        @test_throws ArgumentError lu!(brand(5, 5, 1, 2), Val(false))
+    end
+
     @testset "zero matrix" begin
         for A in (BandedMatrix{Float64}(undef, (0,0), (1,1)),
                   BandedMatrix{Float64}(undef, (0,3), (1,1)),

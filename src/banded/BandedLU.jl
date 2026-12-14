@@ -129,6 +129,9 @@ function getproperty(F::BandedLU{T}, d::Symbol) where T
     end
 end
 
+banded_lufact!(A, pivot; check::Bool = true) =
+    throw(ArgumentError("banded LU is only implemented with pivoting for BLAS element types (it calls LAPACK's gbtrf); use qr instead"))
+
 # function banded_lufact!(A::AbstractMatrix{T}, ::Val{Pivot} = Val(true);
 #                          check::Bool = true) where {T,Pivot}
 #     m, n = size(A)
