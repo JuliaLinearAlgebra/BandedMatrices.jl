@@ -170,6 +170,18 @@ struct _foo <: Number end
             @test lu(A) \ zeros(0) == zeros(0)
         end
     end
+
+    @testset "Symmetric and Hermitian (ArrayLayouts.jl#243)" begin
+        A = brand(10, 10, 2, 2) + 10I
+        b = randn(10)
+        for S in (Symmetric(A), Symmetric(A, :L), Hermitian(A), Hermitian(A, :L),
+                  Hermitian(BandedMatrix(complex.(A, brand(10, 10, 2, 2)))))
+            F = lu(S)
+            @test F isa BandedMatrices.BandedLU
+            eltype(S) <: Real && @test F.L * F.U ≈ F.P * Matrix(S)
+            @test F \ b ≈ Matrix(S) \ b
+        end
+    end
 end
 
 end # module

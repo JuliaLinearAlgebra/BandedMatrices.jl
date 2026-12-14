@@ -110,6 +110,13 @@ function _lu(::AbstractBandedLayout, axes, A, pivot::Union{Val{false}, Val{true}
     lu!(BandedMatrix{float(eltype(A))}(A,(l,l+u)), pivot; check = check)
 end
 
+# a Symmetric or Hermitian view of a banded matrix is factorized as the full banded matrix
+function _lu(::Union{SymmetricLayout{<:AbstractBandedLayout},HermitianLayout{<:AbstractBandedLayout}}, axes, A,
+             pivot::Union{Val{false}, Val{true}} = Val(true); check::Bool = true)
+    B = BandedMatrix(A)
+    _lu(MemoryLayout(B), axes, B, pivot; check = check)
+end
+
 # Jesus christ someone loves to write "StridedMatrix" for no reason in Base!
 function getproperty(F::BandedLU{T}, d::Symbol) where T
     m, n = size(F)
