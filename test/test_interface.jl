@@ -385,6 +385,21 @@ end
     @test R == rot180(Matrix(A))
 end
 
+@testset "reverse (#105)" begin
+    @testset "$((m,n,l,u))" for (m,n,l,u) in ((5,5,1,2), (5,5,2,2), (5,4,1,2), (4,6,2,1), (5,6,1,-1), (6,5,-1,1))
+        A = brand(m,n,l,u)
+        for dims in (:, (1,2), (2,1))
+            R = reverse(A; dims)
+            @test R isa BandedMatrix
+            @test bandwidths(R) == bandwidths(rot180(A))
+            @test R == reverse(Matrix(A); dims)
+        end
+        @test reverse(A, dims=1) == reverse(Matrix(A), dims=1)
+        @test reverse(A, dims=2) == reverse(Matrix(A), dims=2)
+        @test reverse(reverse(A, dims=1), dims=2) == reverse(Matrix(A))
+    end
+end
+
 
 @testset "permutedims" begin
     A = brand(10,11,1,2)

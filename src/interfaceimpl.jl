@@ -100,6 +100,12 @@ function rot180(A::AbstractBandedMatrix)
     _BandedMatrix(bandeddata(A)[end:-1:1,end:-1:1], m, u+sh,l-sh)
 end
 
+# Reversing both dimensions is rot180, which stays banded. Reversing only one
+# gives an anti-banded matrix, so that is returned as a dense Matrix.
+Base.reverse(A::BandedMatrix; dims=:) = _reverses_rows_and_cols(dims) ? rot180(A) : reverse(Matrix(A); dims)
+_reverses_rows_and_cols(::Colon) = true
+_reverses_rows_and_cols(dims) = 1 in dims && 2 in dims
+
 for MT in (:Diagonal, :SymTridiagonal, :Tridiagonal, :Bidiagonal)
     @eval getindex(D::$MT{T,<:AbstractFill{T,1}}, b::Band) where {T<:Number} = diag(D, b.i)
 end
