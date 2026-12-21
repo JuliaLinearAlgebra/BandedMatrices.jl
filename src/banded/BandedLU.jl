@@ -95,11 +95,12 @@ function lu!(A::BandedMatrix{T}, pivot::Union{Val{false}, Val{true}} = Val(true)
     m= size(A,1)
     l,u = bandwidths(A) # l of the bands are ignored and overwritten
     if !iszero(m)
-        _, ipiv = LAPACK.gbtrf!(l, u-l, m, bandeddata(A))
+        ipiv, info = gbtrf!(l, u-l, m, bandeddata(A))
     else
-        ipiv = Int[]
+        ipiv, info = BlasInt[], zero(BlasInt)
     end
-    return BandedLU{T,typeof(A)}(A, ipiv, zero(BlasInt))
+    check && !iszero(info) && throw(SingularException(info))
+    return BandedLU{T,typeof(A)}(A, ipiv, info)
 end
 
 _lu!(::AbstractBandedLayout, axes, A, pivot::Union{Val{false}, Val{true}} = Val(true); check::Bool = true) =
@@ -134,6 +135,21 @@ function getproperty(F::BandedLU{T}, d::Symbol) where T
     else
         getfield(F, d)
     end
+end
+
+_ipiv_sign(F::BandedLU) = isodd(count(i -> F.ipiv[i] != i, eachindex(F.ipiv))) ? -1 : 1
+
+function det(F::BandedLU{T}) where T
+    checksquare(F)
+    issuccess(F) || return zero(T)
+    return prod(view(F.factors, band(0))) * _ipiv_sign(F)
+end
+
+function logabsdet(F::BandedLU{T}) where T # return log(abs(det)) and sign(det)
+    checksquare(F)
+    issuccess(F) || return log(zero(real(T))), zero(T)
+    d = view(F.factors, band(0))
+    return sum(log∘abs, d; init = zero(real(T))), prod(sign, d; init = one(T)) * _ipiv_sign(F)
 end
 
 banded_lufact!(A, pivot; check::Bool = true) =

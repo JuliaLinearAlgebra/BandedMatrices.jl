@@ -6,6 +6,31 @@ function chkvect(vect::AbstractChar)
     vect
 end
 
+for (fname, elty) in ((:dgbtrf_,:Float64),
+                      (:sgbtrf_,:Float32),
+                      (:zgbtrf_,:ComplexF64),
+                      (:cgbtrf_,:ComplexF32))
+    @eval begin
+        # Same as LAPACK.gbtrf!, but returns info instead of throwing if U is exactly singular
+        #       SUBROUTINE DGBTRF( M, N, KL, KU, AB, LDAB, IPIV, INFO )
+        #       .. Scalar Arguments ..
+        #       INTEGER INFO, KL, KU, LDAB, M, N
+        #       .. Array Arguments ..
+        #       INTEGER IPIV( * )
+        #       DOUBLE PRECISION AB( LDAB, * )
+        function gbtrf!(kl::Int, ku::Int, m::Int, AB::AbstractMatrix{$elty})
+            require_one_based_indexing(AB)
+            chkstride1(AB)
+            n = size(AB, 2)
+            ipiv = similar(AB, BlasInt, min(m, n))
+            info = Ref{BlasInt}()
+            ccall((@blasfunc($fname), liblapack), Nothing, (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Ptr{BlasInt}, Ptr{BlasInt}), m, n, kl, ku, AB, max(1,stride(AB,2)), ipiv, info)
+            chkargsok(info[])
+            ipiv, info[]
+        end
+    end
+end
+
 for (fname, elty) in ((:dlargv_,:Float64),
                       (:slargv_,:Float32),
                       (:zlargv_,:ComplexF64),

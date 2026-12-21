@@ -76,6 +76,32 @@ struct _foo <: Number end
         @test bi == [1, 2, 3, 4, 5]
     end
 
+    @testset "det, logdet and logabsdet" begin
+        A = brand(10, 2, 1)
+        @testset for B in (A, -A, brand(ComplexF64, 10, 1, 2), brand(Float32, 9, 1, 1),
+                           _BandedMatrix(rand(1:10, 3, 5), 5, 1, 1), view(A, 1:5, 1:5), brand(0, 0, 1, 1))
+            M = Matrix(B)
+            @test det(B) ≈ det(lu(B)) ≈ det(M)
+            @test typeof(det(B)) == typeof(det(M))
+            @test all(logabsdet(B) .≈ logabsdet(M))
+            @test all(logabsdet(lu(B)) .≈ logabsdet(M))
+            @test logdet(complex(B)) ≈ logdet(complex(M))
+        end
+        @test_throws DimensionMismatch det(brand(5, 6, 1, 1))
+    end
+
+    @testset "singular" begin
+        for T in (Float64, ComplexF64)
+            A = BandedMatrix{T}(0 => ones(4), 1 => ones(3), -1 => [1, 0, 1]) # the last two rows are equal
+            @test_throws SingularException lu(A)
+            @test_throws SingularException A \ ones(4)
+            F = lu(A; check = false)
+            @test !issuccess(F)
+            @test det(A) == det(F) == 0
+            @test logabsdet(A) == logabsdet(F) == (-Inf, 0)
+        end
+    end
+
     @testset "matrix must be square error" begin
         for (n, m) in zip([7, 5], [5, 7])
             A = brand(m, n, 1, 1)
