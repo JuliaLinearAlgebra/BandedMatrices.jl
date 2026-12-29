@@ -920,6 +920,37 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
             @test bandwidths(C .* b) == bandwidths(C)
         end
     end
+
+    @testset "a function nonzero at zero needs every band" begin
+        plusone(a, b) = a + b + 1
+        for (m,n) in ((4,4), (3,5), (5,3))
+            A = brand(m,n,0,0)
+            M = Matrix(A)
+            # one band short, above and then below the diagonal
+            for (bnds, i) in (((m-1,n-2), n-1), ((m-2,n-1), 1-m))
+                D = BandedMatrix(zeros(m,n), bnds)
+                for f! in (D -> D .= exp.(A), D -> D .= A .+ 1, D -> D .= 1 .+ A,
+                           D -> D .= plusone.(A, A))
+                    @test_throws BandError(D, i) f!(D)
+                end
+                @test_throws BandError(D, i) D .= exp.(BandedMatrix(A')')
+            end
+            D = BandedMatrix(zeros(m,n), (m-1,n-1))
+            @test (D .= exp.(A)) == exp.(M)
+            @test (D .= A .+ 1) == M .+ 1
+            @test (D .= 1 .+ A) == 1 .+ M
+            @test (D .= plusone.(A, A)) == plusone.(M, M)
+        end
+
+        @testset "nothing to hold in an empty matrix" begin
+            for (m,n) in ((0,0), (0,4), (4,0))
+                A = brand(m,n,0,0)
+                D = brand(m,n,0,0)
+                @test (D .= exp.(A)) == exp.(Matrix(A))
+                @test (D .= A .+ 1) == Matrix(A) .+ 1
+            end
+        end
+    end
 end
 
 end # module

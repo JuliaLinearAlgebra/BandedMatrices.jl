@@ -142,10 +142,14 @@ _copyto!(dest_L::AbstractBandedLayout, src_L::AbstractBandedLayout, dest::Abstra
     _banded_broadcast!(dest, identity, src, dest_L, src_L)
 
 
-function checkbroadcastband(dest, sizesrc, bndssrc)
+function checkbroadcastband(dest, sizesrc, (l,u))
     size(dest) == sizesrc || throw(DimensionMismatch())
-    min(sizesrc[1],bndssrc[1]+1) ≤ min(bandwidth(dest,1)+1,size(dest,1))  &&
-        min(sizesrc[2],bndssrc[2]+1) ≤ min(bandwidth(dest,2)+2,size(dest,2)) || throw(BandError(dest,size(dest,2)-1))
+    m,n = sizesrc
+    # the outermost bands of the source that lie inside the matrix
+    l,u = min(l,m-1), min(u,n-1)
+    (isempty(dest) || -l > u) && return
+    l ≤ bandwidth(dest,1) || throw(BandError(dest,-l))
+    u ≤ bandwidth(dest,2) || throw(BandError(dest,u))
 end
 
 ###########
