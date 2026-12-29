@@ -942,6 +942,45 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
             @test (D .= plusone.(A, A)) == plusone.(M, M)
         end
 
+        @testset "bands that transform to zero may be omitted" begin
+            # the only band above the diagonal is stored, and holds ones and a zero
+            A = BandedMatrix(0 => fill(2.0, 4), 1 => [1.0, 1.0, 1.0])
+            M = Matrix(A)
+            B = BandedMatrix([0.0 1.0; 0.0 0.0], (0,1))
+            D = BandedMatrix(zeros(Bool,2,2), (1,0))
+            @test (D .= iszero.(B)) == iszero.(Matrix(B))
+            minusone(a) = a - 1
+            D = BandedMatrix(zeros(4,4), (3,0))
+            @test_throws BandError(D, 2) D .= minusone.(A)
+            D = BandedMatrix(zeros(4,4), (3,1))
+            @test_throws BandError(D, 2) D .= minusone.(A)
+            U = BandedMatrix(0 => ones(4), 1 => ones(3), 2 => ones(2), 3 => ones(1))
+            L = BandedMatrix(U')
+            for (src, bnds) in ((U, (3,0)), (L, (0,3)))
+                D = BandedMatrix(zeros(4,4), bnds)
+                expected = minusone.(Matrix(src))
+                @test (D .= minusone.(src)) == expected
+                @test (D .= src .- 1) == expected
+                @test (D .= 1 .- src) == -expected
+                @test (D .= ((a, b) -> a + b - 2).(src, src)) == 2expected
+            end
+
+            # a stored zero is not zero after the function is applied
+            Z = BandedMatrix(0 => ones(4), 1 => zeros(3), 2 => zeros(2), 3 => zeros(1))
+            D = BandedMatrix(zeros(4,4), (3,0))
+            @test_throws BandError D .= Z .- 1
+            @test_throws BandError D .= 1 .- Z
+            @test_throws BandError D .= minusone.(Z)
+        end
+
+        @testset "a 1x1 matrix acts as a number" begin
+            f(a, b) = a + b - 1
+            A = brand(1,2,-1,-1)
+            D = brand(1,2,0,0)
+            @test (D .= f.(fill(1.0,1,1), A)) == [0 0]
+            @test (D .= f.(A, fill(1.0,1,1))) == [0 0]
+        end
+
         @testset "nothing to hold in an empty matrix" begin
             for (m,n) in ((0,0), (0,4), (4,0))
                 A = brand(m,n,0,0)
@@ -949,6 +988,11 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
                 @test (D .= exp.(A)) == exp.(Matrix(A))
                 @test (D .= A .+ 1) == Matrix(A) .+ 1
             end
+            # the destination need not share the bandwidths of the source
+            A = brand(0,4,0,1)
+            D = brand(0,4,0,0)
+            @test (D .= A .+ 1) == Matrix(A) .+ 1
+            @test (D .= 1 .+ A) == Matrix(A) .+ 1
         end
     end
 end
