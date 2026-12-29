@@ -981,6 +981,38 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
             @test (D .= f.(A, fill(1.0,1,1))) == [0 0]
         end
 
+        @testset "dest is unchanged by a BandError" begin
+            A = BandedMatrix(0 => ones(3), -1 => ones(2), -2 => ones(1))
+            D = BandedMatrix(zeros(3,3), (0,2))
+            D.data .= 7
+            before = Matrix(D)
+            @test_throws BandError D .= A .+ 1
+            @test_throws BandError D .= 1 .+ A
+            @test Matrix(D) == before
+            # nor when the function is zero at zero
+            @test_throws BandError D .= A .* 2.0
+            @test Matrix(D) == before
+        end
+
+        @testset "a 1x1 matrix does not let the other argument lose bands" begin
+            f(a, b) = a + b - 1
+            A = BandedMatrix(fill(1.0,1,1), (0,0))
+            for (B, bnds) in ((BandedMatrix([2.0 3.0 4.0], (0,2)), (1,2)),
+                              (BandedMatrix(reshape([2.0, 3.0, 4.0],3,1), (2,0)), (2,1)))
+                D = BandedMatrix(zeros(3,3), bnds)
+                # f(0,0) ≠ 0, so the sizes of the arguments have to match that of `D`
+                @test_throws DimensionMismatch D .= f.(A, B)
+                @test_throws DimensionMismatch D .= f.(B, A)
+                @test iszero(D)
+            end
+            @test_throws DimensionMismatch brand(1,2,0,1) .= f.(A, A)
+
+            # nor does the data of a smaller source tell which bands are zero
+            B = BandedMatrix([1.0 1.0 2.0], (0,2))
+            D = BandedMatrix(zeros(3,3), (2,1))
+            @test_throws BandError D .= ((x, y) -> x * (x - y)).(B, 2.0)
+        end
+
         @testset "nothing to hold in an empty matrix" begin
             for (m,n) in ((0,0), (0,4), (4,0))
                 A = brand(m,n,0,0)
