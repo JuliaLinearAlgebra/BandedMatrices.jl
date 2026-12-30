@@ -117,6 +117,31 @@ function _lu(::Union{SymmetricLayout{<:AbstractBandedLayout},HermitianLayout{<:A
     _lu(MemoryLayout(B), axes, B, pivot; check = check)
 end
 
+# `lu!(A)` needs `A` to have room for the fill-in. With an explicit pivoting strategy any banded `A`
+# is accepted: `RowMaximum()` factorizes a widened copy and leaves `A` unchanged. These methods also
+# resolve the ambiguity between ArrayLayouts and LinearAlgebra.
+for Typ in (:BandedMatrix, :(SubArray{<:Any,2,<:BandedMatrix}),
+            :(RealHermSymComplexHerm{<:Real,<:BandedMatrix}),
+            :(RealHermSymComplexHerm{<:Real,<:SubArray{<:Real,2,<:BandedMatrix}}))
+    @eval lu!(A::$Typ, pivot::Union{NoPivot,RowMaximum,RowNonZero}; check::Bool = true, allowsingular::Bool = false) =
+        _lu!(MemoryLayout(A), axes(A), A, pivot; check = check && !allowsingular)
+end
+
+function _lu!(::Union{AbstractBandedLayout,SymmetricLayout{<:AbstractBandedLayout},HermitianLayout{<:AbstractBandedLayout}},
+              axes, A, ::RowMaximum; check::Bool = true)
+    T = float(eltype(A))
+    T <: BlasFloat || _throw_nonblas_lu()
+    l,u = max.(bandwidths(A), 0) # gbtrf does not take negative bandwidths
+    factors = BandedMatrix{T}(A, (l,l+u))
+    ipiv, info = _gbtrf!(l, u, size(A,1), bandeddata(factors))
+    check && checknonsingular(info)
+    return BandedLU{T,typeof(factors)}(factors, ipiv, info)
+end
+
+_lu!(::Union{AbstractBandedLayout,SymmetricLayout{<:AbstractBandedLayout},HermitianLayout{<:AbstractBandedLayout}},
+     axes, A, ::Union{NoPivot,RowNonZero}; check::Bool = true) =
+    throw(ArgumentError("banded LU is only implemented with RowMaximum() pivoting"))
+
 # Jesus christ someone loves to write "StridedMatrix" for no reason in Base!
 function getproperty(F::BandedLU{T}, d::Symbol) where T
     m, n = size(F)
@@ -136,8 +161,9 @@ function getproperty(F::BandedLU{T}, d::Symbol) where T
     end
 end
 
-banded_lufact!(A, pivot; check::Bool = true) =
+_throw_nonblas_lu() =
     throw(ArgumentError("banded LU is only implemented with pivoting for BLAS element types (it calls LAPACK's gbtrf); use qr instead"))
+banded_lufact!(A, pivot; check::Bool = true) = _throw_nonblas_lu()
 
 # function banded_lufact!(A::AbstractMatrix{T}, ::Val{Pivot} = Val(true);
 #                          check::Bool = true) where {T,Pivot}

@@ -182,6 +182,55 @@ struct _foo <: Number end
             @test F \ b ≈ Matrix(S) \ b
         end
     end
+
+    @testset "lu! with a pivoting strategy (OrdinaryDiffEq.jl#5616)" begin
+        @testset "$T ($m, $n) bandwidths ($l, $u)" for T in (Int, Float32, Float64, ComplexF64),
+                (m,n,l,u) in ((6,6,1,1), (6,6,2,1), (6,6,0,2), (6,4,1,2), (4,6,2,1), (5,5,-1,2), (5,5,2,-1), (0,0,1,1))
+            A = BandedMatrix{T}(T <: Int ? rand(-9:9, m, n) : rand(T, m, n), (l,u))
+            Ac = copy(A)
+            D = lu(Matrix{float(T)}(A); check=false)
+            F = lu!(A, RowMaximum(); check=false)
+            @test A == Ac
+            @test F isa BandedMatrices.BandedLU{float(T)}
+            @test issuccess(F) == issuccess(D)
+            @test F.p == D.p
+            @test F.U ≈ D.U
+            if m == n && issuccess(D)
+                b = rand(float(T), m)
+                T <: Real && @test F.L ≈ D.L
+                @test F \ b ≈ Matrix(A) \ b
+            end
+        end
+
+        A = brand(8, 8, 2, 1)
+        # the type a solver cache preallocates from a prototype
+        @test (@inferred lu!(copy(A), RowMaximum())) isa typeof(lu(similar(A, 0, 0)))
+
+        @testset "views, Symmetric and Hermitian" begin
+            for W in (view(A, 1:6, 1:6), view(A, 2:7, 1:6), Symmetric(A), Symmetric(A, :L), Hermitian(A),
+                      Symmetric(view(A, 1:6, 1:6)),
+                      Hermitian(BandedMatrix(complex.(A, brand(8, 8, 2, 1)))))
+                D = lu(Matrix(W))
+                F = lu!(W, RowMaximum())
+                @test F.p == D.p
+                @test F.U ≈ D.U
+            end
+        end
+
+        @testset "singular" begin
+            S = BandedMatrix(0 => [1.0, 0, 1, 1], 1 => zeros(3))
+            @test_throws SingularException lu!(copy(S), RowMaximum())
+            @test !issuccess(lu!(copy(S), RowMaximum(); check=false))
+            @test !issuccess(lu!(copy(S), RowMaximum(); allowsingular=true))
+        end
+
+        @testset "unsupported" begin
+            for pivot in (NoPivot(), LinearAlgebra.RowNonZero()), W in (copy(A), view(copy(A), 1:8, 1:8), Symmetric(A))
+                @test_throws ArgumentError lu!(W, pivot)
+            end
+            @test_throws ArgumentError lu!(BandedMatrix{BigFloat}(A), RowMaximum())
+        end
+    end
 end
 
 end # module

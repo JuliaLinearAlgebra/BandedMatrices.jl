@@ -469,3 +469,23 @@ for (fname, elty) in ((:zhbgst_, :ComplexF64),
         end
     end
 end
+
+# LinearAlgebra.LAPACK.gbtrf! throws on a singular matrix and so loses the pivots, which
+# `lu!(A, RowMaximum(); check=false)` has to return.
+for (fname, elty) in ((:dgbtrf_,:Float64),
+                      (:sgbtrf_,:Float32),
+                      (:zgbtrf_,:ComplexF64),
+                      (:cgbtrf_,:ComplexF32))
+    @eval function _gbtrf!(kl::Integer, ku::Integer, m::Integer, AB::AbstractMatrix{$elty})
+        require_one_based_indexing(AB)
+        chkstride1(AB)
+        n = size(AB,2)
+        ipiv = Vector{BlasInt}(undef, min(m,n))
+        info = Ref{BlasInt}()
+        ccall((@blasfunc($fname), liblapack), Nothing,
+              (Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ref{BlasInt}, Ptr{$elty}, Ref{BlasInt}, Ptr{BlasInt}, Ref{BlasInt}),
+              m, n, kl, ku, AB, max(1,stride(AB,2)), ipiv, info)
+        info[] < 0 && LAPACK.chklapackerror(info[])
+        return ipiv, info[]
+    end
+end
