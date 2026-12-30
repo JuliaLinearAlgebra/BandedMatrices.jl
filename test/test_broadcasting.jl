@@ -1029,6 +1029,16 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
         view(P, [2,1], :) .= BandedMatrix(ones(2,2), (1,1)) .* [2.0 3.0]
         @test P == [2 3; 2 3]
 
+        # nor do entries that are shared have to be assigned
+        D = SymTridiagonal(Vector{BigFloat}(undef, 2), Vector{BigFloat}(undef, 1))
+        @test (D .= BandedMatrix(ones(2,2), (1,1)) .* ones(1,2)) == ones(2,2)
+        D = SymTridiagonal(BigFloat[5, 6], BigFloat[7])
+        @test_throws ArgumentError D .= F
+        @test D == [5 7; 7 6]
+        D = SymTridiagonal(BigFloat[5, 6], Vector{BigFloat}(undef, 1))
+        @test_throws ArgumentError D .= F
+        @test D.dv == [5, 6]
+
         # the axes of the broadcast have to be those of the destination
         for dims in ((1,1), (3,3), (2,3)), bc in (broadcasted(exp, F), broadcasted(*, F, 2),
                 broadcasted(*, 2, F), broadcasted(*, [1.0], F), broadcasted(*, F, [1.0]), broadcasted(*, F, F))

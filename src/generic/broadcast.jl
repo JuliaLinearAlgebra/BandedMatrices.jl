@@ -149,7 +149,10 @@ function _expanded_broadcast!(dest::AbstractMatrix{T}, bc::Broadcasted) where T
     _hasindependentstorage(dest) && return _setbands!(dest, src)
 
     # entries may be shared or fixed, so only writing them tells whether `dest` can hold `src`
-    old = Matrix(dest)
+    old = Matrix{T}(undef, size(dest))
+    for kj in CartesianIndices(old)
+        isassigned(dest, Tuple(kj)...) && (old[kj] = dest[kj])
+    end
     try
         _setbands!(dest, src)
         all(kj -> isequal(dest[kj], src[kj]) || dest[kj] == src[kj], CartesianIndices(src)) ||
@@ -167,11 +170,12 @@ _hasindependentstorage(::Union{Symmetric,Hermitian,SymTridiagonal,UnitUpperTrian
 _hasindependentstorage(V::SubArray) =
     all(i -> i isa Integer || allunique(i), parentindices(V)) && _hasindependentstorage(parent(V))
 
+# unassigned entries of `src` are skipped
 function _setbands!(dest, src)
     m,n = size(dest)
     l,u = bandwidths(dest)
     for j = 1:n, k = max(1,j-u):min(m,j+l)
-        inbands_setindex!(dest, src[k,j], k, j)
+        isassigned(src, k, j) && inbands_setindex!(dest, src[k,j], k, j)
     end
     dest
 end
