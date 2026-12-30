@@ -121,25 +121,29 @@ end
 # is accepted: `RowMaximum()` factorizes a widened copy and leaves `A` unchanged. These methods also
 # resolve the ambiguity between ArrayLayouts and LinearAlgebra.
 for Typ in (:BandedMatrix, :(SubArray{<:Any,2,<:BandedMatrix}),
+            :(HermOrSym{<:Any,<:BandedMatrix}),
+            :(HermOrSym{<:Any,<:SubArray{<:Any,2,<:BandedMatrix}}),
             :(RealHermSymComplexHerm{<:Real,<:BandedMatrix}),
             :(RealHermSymComplexHerm{<:Real,<:SubArray{<:Real,2,<:BandedMatrix}}))
     @eval lu!(A::$Typ, pivot::Union{NoPivot,RowMaximum,RowNonZero}; check::Bool = true, allowsingular::Bool = false) =
-        _lu!(MemoryLayout(A), axes(A), A, pivot; check = check && !allowsingular)
+        _lu_copy(A, pivot; check = check, allowsingular = allowsingular)
 end
 
-function _lu!(::Union{AbstractBandedLayout,SymmetricLayout{<:AbstractBandedLayout},HermitianLayout{<:AbstractBandedLayout}},
-              axes, A, ::RowMaximum; check::Bool = true)
+# as for dense matrices, `check` covers non-finite entries and `allowsingular` only singularity
+function _lu_copy(A, ::RowMaximum; check::Bool, allowsingular::Bool)
     T = float(eltype(A))
     T <: BlasFloat || _throw_nonblas_lu()
     l,u = max.(bandwidths(A), 0) # gbtrf does not take negative bandwidths
     factors = BandedMatrix{T}(A, (l,l+u))
+    # only the in-band entries: the corners of the data are never initialized
+    check && !all(isfinite(factors[k,j]) for j in axes(factors,2) for k in colrange(factors,j)) &&
+        throw(ArgumentError("matrix contains Infs or NaNs"))
     ipiv, info = _gbtrf!(l, u, size(A,1), bandeddata(factors))
-    check && checknonsingular(info)
+    check && !allowsingular && checknonsingular(info)
     return BandedLU{T,typeof(factors)}(factors, ipiv, info)
 end
 
-_lu!(::Union{AbstractBandedLayout,SymmetricLayout{<:AbstractBandedLayout},HermitianLayout{<:AbstractBandedLayout}},
-     axes, A, ::Union{NoPivot,RowNonZero}; check::Bool = true) =
+_lu_copy(A, ::Union{NoPivot,RowNonZero}; kwds...) =
     throw(ArgumentError("banded LU is only implemented with RowMaximum() pivoting"))
 
 # Jesus christ someone loves to write "StridedMatrix" for no reason in Base!

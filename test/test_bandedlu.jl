@@ -206,15 +206,38 @@ struct _foo <: Number end
         # the type a solver cache preallocates from a prototype
         @test (@inferred lu!(copy(A), RowMaximum())) isa typeof(lu(similar(A, 0, 0)))
 
-        @testset "views, Symmetric and Hermitian" begin
-            for W in (view(A, 1:6, 1:6), view(A, 2:7, 1:6), Symmetric(A), Symmetric(A, :L), Hermitian(A),
-                      Symmetric(view(A, 1:6, 1:6)),
-                      Hermitian(BandedMatrix(complex.(A, brand(8, 8, 2, 1)))))
+        @testset "views, Symmetric and Hermitian, $T" for T in (Float64, ComplexF64)
+            P = BandedMatrix{T}(rand(T, 8, 8), (2,1))
+            r, v = 2:7, [1,3,4,6]
+            for wrap in (identity, P -> view(P, r, r), P -> view(P, 2:8, r), P -> view(P, v, v),
+                         Symmetric, P -> Symmetric(P, :L), Hermitian, P -> Hermitian(P, :L),
+                         P -> Symmetric(view(P, r, r)), P -> Symmetric(view(P, r, r), :L),
+                         P -> Hermitian(view(P, r, r)), P -> Hermitian(view(P, r, r), :L),
+                         P -> Symmetric(view(P, v, v)), P -> Hermitian(view(P, v, v)))
+                B = copy(P)
+                W = wrap(B)
                 D = lu(Matrix(W))
                 F = lu!(W, RowMaximum())
+                @test B == P
                 @test F.p == D.p
                 @test F.U ≈ D.U
             end
+        end
+
+        @testset "non-finite entries, $bad" for bad in (NaN, Inf, -Inf, complex(1.0, NaN))
+            N = BandedMatrix(0 => [bad, one(bad)])
+            for W in (N, view(N, 1:2, 1:2), Hermitian(complex(N), :U), Symmetric(N))
+                all(isfinite, Matrix(W)) && continue # Hermitian drops the imaginary part of the diagonal
+                for allowsingular in (false, true)
+                    @test_throws ArgumentError lu!(Matrix(W), RowMaximum(); allowsingular)
+                    @test_throws ArgumentError lu!(copy(W), RowMaximum(); allowsingular)
+                end
+                @test lu!(copy(W), RowMaximum(); check=false) isa BandedMatrices.BandedLU
+            end
+            # entries of the data outside the matrix are not looked at
+            C = brand(4, 4, 1, 1)
+            C.data[1,1] = C.data[end,end] = real(bad)
+            @test issuccess(lu!(C, RowMaximum()))
         end
 
         @testset "singular" begin
