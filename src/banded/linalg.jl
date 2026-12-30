@@ -82,9 +82,9 @@ _factorize(::AbstractBandedLayout, _, A) =
     m, n = size(A)
     # the same entries are in the bands, and the index arithmetic cannot overflow
     l, u = clamp(bandwidth(A,1), -n, m), clamp(bandwidth(A,2), -m, n)
-    if p == 1 && 2(l+u+2) < m
+    if p == 1 && l+u+2 < cld(m,2)
         _opnorm_bands((j,k) -> inbands_getindex(A, k, j), T, n, m, u, l)
-    elseif p == Inf && 2(l+u+2) < n
+    elseif p == Inf && l+u+2 < cld(n,2)
         _opnorm_bands((k,j) -> inbands_getindex(A, k, j), T, m, n, l, u)
     else
         invoke(opnorm, Tuple{AbstractMatrix,Real}, A, p)
@@ -98,7 +98,8 @@ function _opnorm_bands(entry, ::Type{T}, n, len, a, b) where {T}
     nrm::Tsum = 0
     for i = 1:n
         s::Tsum = 0
-        for j = max(1,i-a):min(len,i+b)
+        # max(1,i-a):min(len,i+b), where i-a and i+b could overflow
+        for j = (a < i-len ? (1:0) : i-min(a,i-1):i+min(b,len-i))
             s += norm(@inbounds entry(i, j))
         end
         nrm = max(nrm, s)

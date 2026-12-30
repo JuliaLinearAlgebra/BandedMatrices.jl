@@ -492,6 +492,13 @@ Base.float(a::Counted) = a.x
             @test opnorm(A, 1) === opnorm(A, Inf) === 0.0
         end
 
+        # sizes and bandwidths near typemax must not overflow the band ranges
+        M = typemax(Int)
+        A = BandedMatrix{Float64}(undef, (M,1), (M,1-M))
+        A[M,1] = 7
+        @test opnorm(A, 1) == 7
+        @test opnorm(BandedMatrix{Float64}(undef, (M,1), (0,-M)), 1) == 0
+
         # only the entries within the bands are visited
         A = _BandedMatrix(fill(Counted(-1), 3, 100), 100, 1, 1)
         for p in (1, Inf)
