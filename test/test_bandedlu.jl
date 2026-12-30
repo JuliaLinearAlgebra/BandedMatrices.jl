@@ -228,8 +228,9 @@ struct _foo <: Number end
             N = BandedMatrix(0 => [bad, one(bad)])
             for W in (N, view(N, 1:2, 1:2), Hermitian(complex(N), :U), Symmetric(N))
                 all(isfinite, Matrix(W)) && continue # Hermitian drops the imaginary part of the diagonal
+                # the dense reference only takes `allowsingular` from Julia 1.11
+                @test_throws ArgumentError lu!(Matrix(W), RowMaximum())
                 for allowsingular in (false, true)
-                    @test_throws ArgumentError lu!(Matrix(W), RowMaximum(); allowsingular)
                     @test_throws ArgumentError lu!(copy(W), RowMaximum(); allowsingular)
                 end
                 @test lu!(copy(W), RowMaximum(); check=false) isa BandedMatrices.BandedLU
