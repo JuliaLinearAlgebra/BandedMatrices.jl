@@ -136,4 +136,58 @@ function getindex(D::Bidiagonal{T,V}, b::Band) where {T,V}
 end
 
 
+function Base.typed_hvcat(::Type{T}, rows::Tuple{Vararg{Int}}, first::BandedMatrix,
+                         rest::Vararg{Union{BandedMatrix,ZerosMatrix},N}) where {T<:Number,N}
+    blocks = (first, rest...)
+    sum(rows) == length(blocks) || throw(ArgumentError("argument count does not match block rows"))
+    all(>(0), rows) || throw(ArgumentError("block rows must be nonempty"))
+    nr, nc = 0, sum(size(blocks[k], 2) for k in 1:rows[1])
+    l, u = -nc, typemin(Int)
+    k = 1
+    for (r, count) in enumerate(rows)
+        height = size(blocks[k], 1)
+        width = 0
+        for j in 1:count
+            A = blocks[k]
+            m, n = size(A)
+            m == height || throw(DimensionMismatch("mismatched height in block row $r"))
+            if A isa BandedMatrix && m > 0 && n > 0
+                # Shift the block's valid diagonal offsets into the output.
+                al, au = bandwidths(A)
+                lo, hi = max(-al, 1-m), min(au, n-1)
+                if lo <= hi
+                    l = max(l, nr-width-lo)
+                    u = max(u, width-nr+hi)
+                end
+            end
+            width += n
+            k += 1
+        end
+        width == nc || throw(DimensionMismatch("mismatched width in block row $r"))
+        nr += height
+    end
+
+    bnds = u == typemin(Int) ? bandwidths(Zeros(1)) : (l,u)
+    out = similar(first, T, nr, nc, bnds...)
+    # The union may contain entries outside the nonzero blocks.
+    fill!(bandeddata(out), zero(T))
+
+    k = 1
+    row = 0
+    for count in rows
+        height = size(blocks[k], 1)
+        col = 0
+        for j in 1:count
+            A = blocks[k]
+            if A isa BandedMatrix
+                copyto!(view(out, row+1:row+height, col+1:col+size(A,2)), A)
+            end
+            col += size(A,2)
+            k += 1
+        end
+        row += height
+    end
+    out
+end
+
 Base.vcat(x::Union{OneElement, ZerosMatrix, AdjOrTrans{<:Any,<:ZerosVector}, AbstractBandedMatrix}...) = vcat(BandedMatrix.(x)...)
