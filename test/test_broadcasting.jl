@@ -920,6 +920,103 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
             @test bandwidths(C .* b) == bandwidths(C)
         end
     end
+
+    @testset "expanding a matrix of size 1 along a dimension in-place" begin
+        B = BandedMatrix([2.0 3.0], (0,1))
+        for a in (B, Matrix(B)', B', BandedMatrix(fill(2.0, 1, 1), (0,0)))
+            m, n = size(a,1) == 1 ? (2, size(a,2)) : (size(a,1), 2)
+            expected = Matrix(a) .* ones(m,n)
+            for D in (BandedMatrix(zeros(m,n), (m-1,n-1)), zeros(m,n))
+                @test (D .= a) == expected
+                @test (D .= identity.(a)) == expected
+                @test (D .= 2 .* a) == 2expected
+                @test (D .= a .* 2) == 2expected
+                @test (D .= a .+ 1) == expected .+ 1
+                v = collect(1.0:m)
+                @test (D .= v .* a) == v .* expected
+                @test (D .= a .* v) == v .* expected
+            end
+        end
+
+        # neither argument has the size of the destination
+        A = BandedMatrix(fill(2.0, 1, 1), (0,0))
+        C = BandedMatrix([1.0 4.0], (0,1))
+        for (a, b) in ((A, C), (C, A), (C, C), (C, C'), (C', C))
+            m, n = length.(Base.Broadcast.combine_axes(a, b, zeros(2,2)))
+            expected = (Matrix(a) .* ones(m,n)) .* (Matrix(b) .* ones(m,n))
+            D = BandedMatrix(zeros(m,n), (m-1,n-1))
+            @test (D .= a .* b) == expected
+            @test (D .= 2 .* a .+ b) == 2 .* Matrix(a) .+ Matrix(b) .+ zeros(m,n)
+        end
+
+        # one argument of the size of the destination, the other expanded by 2 .* A .+ B
+        E = BandedMatrix([1.0 2.0; 3.0 4.0], (1,1))
+        D = BandedMatrix(zeros(2,2), (1,1))
+        @test (D .= 2 .* C .+ E) == [3.0 10.0; 5.0 12.0]
+        @test (D .= 2 .* E .+ C) == [3.0 8.0; 7.0 12.0]
+
+        # arguments which are, or are a view of, the destination
+        D = copy(E)
+        @test (D .= 2 .* view(D, 1:1, :)) == [2.0 4.0; 2.0 4.0]
+        D = copy(E)
+        @test (D .= 2 .* C .+ D) == [3.0 10.0; 5.0 12.0]
+        D = copy(E)
+        @test (D .= BandedMatrix(fill(2.0, 2, 2), (1,1)) .* view(D, 1:1, :)) == [2.0 4.0; 2.0 4.0]
+
+        # the function is called once for each entry
+        calls = Ref(0)
+        @test (zeros(2,2) .= (x -> calls[] += 1).(C)) == [1 3; 2 4]
+        @test calls[] == 4
+
+        # only the entries written to are looked at
+        D = Any[1 2 Main; 3 4 Main]
+        @test (view(D, :, 1:2) .= C) == [1 4; 1 4]
+        @test D[:,3] == [Main, Main]
+
+        # entries that do not fit in the bands throw, leaving the destination as it was
+        D = BandedMatrix([5.0 0.0; 0.0 6.0], (0,0))
+        for f in (() -> D .= C, () -> D .= 2 .* C, () -> D .= C .* 2, () -> D .= C .* C,
+                  () -> D .= [1.0, 2.0] .* C, () -> D .= 2 .* C .+ E)
+            @test_throws BandError f()
+            @test D == [5.0 0.0; 0.0 6.0]
+        end
+
+        # writes stay within the bands of an adjoint
+        for op in (adjoint, transpose)
+            D = op(BandedMatrix(Matrix{ComplexF64}(I, 2, 2), (0,0)))
+            @test (D .= BandedMatrix(zeros(1,2), (0,1))) == zeros(2,2)
+            D = op(BandedMatrix(zeros(ComplexF64, 2, 2), (1,1)))
+            @test (D .= BandedMatrix([1.0+im 2.0], (0,1))) == [1+im 2; 1+im 2]
+        end
+
+        # destinations whose entries are shared or fixed hold the result or are left alone
+        F = BandedMatrix([1.0 2.0], (0,1))
+        G = BandedMatrix(fill(3.0, 1, 2), (0,1))
+        for D in (SymTridiagonal(zeros(2), zeros(1)), Symmetric(zeros(2,2)),
+                  Symmetric(BandedMatrix(zeros(2,2), (1,1))), view(SymTridiagonal(zeros(2), zeros(1)), 1:2, 1:2),
+                  UpperTriangular(zeros(2,2)), Diagonal(zeros(2)))
+            before = Matrix(D)
+            @test_throws Exception D .= exp.(F)
+            @test_throws Exception D .= F .* 2
+            @test_throws Exception D .= Symmetric([1.0 2.0; 2.0 1.0]) .* F
+            @test D == before
+        end
+        for D in (SymTridiagonal(zeros(2), zeros(1)), Tridiagonal(zeros(1), zeros(2), zeros(1)))
+            @test (D .= G) == fill(3.0, 2, 2)
+            @test (D .= 0 .* G) == zeros(2,2)
+        end
+        @test (zeros(Float32, 2, 2) .= BandedMatrix([0.1 0.2], (0,1))) == Float32[0.1 0.2; 0.1 0.2]
+
+        # the axes of the broadcast have to be those of the destination
+        for dims in ((1,1), (3,3), (2,3)), bc in (broadcasted(exp, F), broadcasted(*, F, 2),
+                broadcasted(*, 2, F), broadcasted(*, [1.0], F), broadcasted(*, F, [1.0]), broadcasted(*, F, F))
+            for D in (zeros(dims), BandedMatrix(zeros(dims), (1,1)))
+                before = copy(D)
+                @test_throws DimensionMismatch copyto!(D, bc)
+                @test D == before
+            end
+        end
+    end
 end
 
 end # module

@@ -138,6 +138,41 @@ copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle}) =
 # copyto!
 ##
 
+# The kernels assume that a matrix argument has the size of `dest`. A broadcast that repeats
+# one of size 1 along a dimension is instead evaluated, once, before anything is written.
+function _expanded_broadcast!(dest::AbstractMatrix{T}, bc::Broadcasted) where T
+    src = copyto!(Matrix{T}(undef, size(dest)), Broadcasted{DefaultArrayStyle{2}}(bc.f, bc.args, bc.axes))
+    l,u = bandwidths(dest)
+    for j = axes(src,2), k = axes(src,1)
+        -l ≤ j-k ≤ u || iszero(src[k,j]) || throw(BandError(dest,j-k))
+    end
+    _hasindependentstorage(dest) && return _setbands!(dest, src)
+
+    # entries may be shared or fixed, so only writing them tells whether `dest` can hold `src`
+    old = Matrix(dest)
+    try
+        _setbands!(dest, src)
+        all(kj -> isequal(dest[kj], src[kj]) || dest[kj] == src[kj], CartesianIndices(src)) ||
+            throw(ArgumentError("cannot store the broadcast in a $(typeof(dest))"))
+    catch
+        _setbands!(dest, old)
+        rethrow()
+    end
+    dest
+end
+
+# whether each entry in the bands of `dest` can be set on its own
+_hasindependentstorage(dest) = MemoryLayout(dest) isa Union{AbstractStridedLayout,BandedColumns,BandedRows}
+
+function _setbands!(dest, src)
+    m,n = size(dest)
+    l,u = bandwidths(dest)
+    for j = 1:n, k = max(1,j-u):min(m,j+l)
+        inbands_setindex!(dest, src[k,j], k, j)
+    end
+    dest
+end
+
 _copyto!(dest_L::AbstractBandedLayout, src_L::AbstractBandedLayout, dest::AbstractMatrix, src::AbstractMatrix) =
     _banded_broadcast!(dest, identity, src, dest_L, src_L)
 
@@ -311,6 +346,7 @@ end
 
 function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractMatrix}})
     (A,) = bc.args
+    size(A) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, A, MemoryLayout(typeof(dest)), MemoryLayout(typeof(A)))
 end
 
@@ -461,11 +497,13 @@ end
 
 function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractMatrix,Number}})
     (A,x) = bc.args
+    size(A) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, (A, x), MemoryLayout(typeof(dest)), MemoryLayout(typeof(A)))
 end
 
 function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{Number,AbstractMatrix}})
     (x,A) = bc.args
+    size(A) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, (x,A), MemoryLayout(typeof(dest)), MemoryLayout(typeof(A)))
 end
 
@@ -705,12 +743,16 @@ function _right_rowvec_banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{A
 end
 
 
-copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractVector,AbstractMatrix}}) =
+function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractVector,AbstractMatrix}})
+    size(bc) == size(bc.args[2]) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, bc.args, MemoryLayout(dest), MemoryLayout.(bc.args))
+end
 
 
-copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractMatrix,AbstractVector}}) =
+function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractMatrix,AbstractVector}})
+    size(bc) == size(bc.args[1]) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, bc.args, MemoryLayout(dest), MemoryLayout.(bc.args))
+end
 
 
 ################
@@ -895,8 +937,16 @@ function _banded_broadcast!(dest::AbstractMatrix, f, (A,B)::NTuple{2,AbstractMat
 end
 
 
-copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:NTuple{2,AbstractMatrix}}) =
-    _banded_broadcast!(dest, bc.f, bc.args, MemoryLayout(typeof(dest)), map(MemoryLayout,bc.args))
+function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:NTuple{2,AbstractMatrix}})
+    args = bc.args
+    full = map(A -> size(A) == size(dest), args)
+    if !all(full)
+        # with one argument the size of `dest` there are kernels that expand the other
+        any(full) && size(bc) == size(dest) && _hasindependentstorage(dest) || return _expanded_broadcast!(dest, bc)
+        args = map(A -> Base.Broadcast.broadcast_unalias(dest, A), args)
+    end
+    _banded_broadcast!(dest, bc.f, args, MemoryLayout(typeof(dest)), map(MemoryLayout,args))
+end
 
 # override copy in case data has special broadcast
 _default_banded_broadcast(bc::Broadcasted{Style}, _) where Style = Base.invoke(copy, Tuple{Broadcasted{Style}}, bc)
@@ -1138,6 +1188,7 @@ function copyto!(dest::AbstractArray{T}, bc::Broadcasted{BandedStyle, <:Any, typ
                 AbstractMatrix}}) where T
     αA,B = bc.args
     α,A = αA.args
+    size(A) == size(B) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_muladd_data!(α, A, B, dest) && return dest
     dest ≡ B || (dest .= B)
     banded_axpy!(α, A, dest)
