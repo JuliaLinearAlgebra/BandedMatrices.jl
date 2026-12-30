@@ -1,6 +1,6 @@
 module TestBroadcasting
 
-using BandedMatrices, LinearAlgebra, ArrayLayouts, FillArrays, Random, Test
+using BandedMatrices, LinearAlgebra, ArrayLayouts, FillArrays, Random, SparseArrays, Test
 import Base: BroadcastStyle
 import Base.Broadcast: broadcasted
 import BandedMatrices: BandedStyle, BandedRows, BandError, AdjOrTransStyle, AbstractBandedMatrix
@@ -1006,6 +1006,28 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
             @test (D .= 0 .* G) == zeros(2,2)
         end
         @test (zeros(Float32, 2, 2) .= BandedMatrix([0.1 0.2], (0,1))) == Float32[0.1 0.2; 0.1 0.2]
+
+        P = zeros(2,2)
+        @test_throws ArgumentError view(P, [1,1], :) .= [1.0, 2.0] .* F
+        @test P == zeros(2,2)
+        D = BandedMatrices._BandedMatrix(view(zeros(3,1), :, [1,1]), 2, 1, 1)
+        @test_throws ArgumentError D .= F
+        @test D == zeros(2,2)
+
+        # destinations with independent entries need no temporary, nor are their entries read
+        n = 200
+        r = ones(1,n)
+        A = BandedMatrix(Matrix(2.0I, n, n), (0,0))
+        multiply!(D, A, r) = (D .= A .* r)
+        for D in (Diagonal(zeros(n)), Bidiagonal(zeros(n), zeros(n-1), :U), Tridiagonal(zeros(n-1), zeros(n), zeros(n-1)),
+                  Tridiagonal(zeros(n-1), zeros(n), zeros(n-1))', view(Diagonal(zeros(n)), 1:n, 1:n),
+                  UpperTriangular(zeros(n,n)), BandedMatrix(zeros(n,n), (1,1)), spzeros(n,n) + I)
+            @test multiply!(D, A, r) == A
+            @test (@allocated multiply!(D, A, r)) < n^2
+        end
+        P = Matrix{BigFloat}(undef, 2, 2)
+        view(P, [2,1], :) .= BandedMatrix(ones(2,2), (1,1)) .* [2.0 3.0]
+        @test P == [2 3; 2 3]
 
         # the axes of the broadcast have to be those of the destination
         for dims in ((1,1), (3,3), (2,3)), bc in (broadcasted(exp, F), broadcasted(*, F, 2),

@@ -161,8 +161,11 @@ function _expanded_broadcast!(dest::AbstractMatrix{T}, bc::Broadcasted) where T
     dest
 end
 
-# whether each entry in the bands of `dest` can be set on its own
-_hasindependentstorage(dest) = MemoryLayout(dest) isa Union{AbstractStridedLayout,BandedColumns,BandedRows}
+# whether each entry in the bands of `A` can be set on its own
+_hasindependentstorage(A) = parent(A) === A || _hasindependentstorage(parent(A))
+_hasindependentstorage(::Union{Symmetric,Hermitian,SymTridiagonal,UnitUpperTriangular,UnitLowerTriangular}) = false
+_hasindependentstorage(V::SubArray) =
+    all(i -> i isa Integer || allunique(i), parentindices(V)) && _hasindependentstorage(parent(V))
 
 function _setbands!(dest, src)
     m,n = size(dest)
