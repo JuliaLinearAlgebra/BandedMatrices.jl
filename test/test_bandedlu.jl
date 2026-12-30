@@ -182,6 +182,79 @@ struct _foo <: Number end
             @test F \ b ≈ Matrix(S) \ b
         end
     end
+
+    @testset "lu! with a pivoting strategy (OrdinaryDiffEq.jl#5616)" begin
+        @testset "$T ($m, $n) bandwidths ($l, $u)" for T in (Int, Float32, Float64, ComplexF64),
+                (m,n,l,u) in ((6,6,1,1), (6,6,2,1), (6,6,0,2), (6,4,1,2), (4,6,2,1), (5,5,-1,2), (5,5,2,-1), (0,0,1,1))
+            A = BandedMatrix{T}(T <: Int ? rand(-9:9, m, n) : rand(T, m, n), (l,u))
+            Ac = copy(A)
+            D = lu(Matrix{float(T)}(A); check=false)
+            F = lu!(A, RowMaximum(); check=false)
+            @test A == Ac
+            @test F isa BandedMatrices.BandedLU{float(T)}
+            @test issuccess(F) == issuccess(D)
+            @test F.p == D.p
+            @test F.U ≈ D.U
+            if m == n && issuccess(D)
+                b = rand(float(T), m)
+                T <: Real && @test F.L ≈ D.L
+                @test F \ b ≈ Matrix(A) \ b
+            end
+        end
+
+        A = brand(8, 8, 2, 1)
+        # the type a solver cache preallocates from a prototype
+        @test (@inferred lu!(copy(A), RowMaximum())) isa typeof(lu(similar(A, 0, 0)))
+
+        @testset "views, Symmetric and Hermitian, $T" for T in (Float64, ComplexF64)
+            P = BandedMatrix{T}(rand(T, 8, 8), (2,1))
+            r, v = 2:7, [1,3,4,6]
+            for wrap in (identity, P -> view(P, r, r), P -> view(P, 2:8, r), P -> view(P, v, v),
+                         Symmetric, P -> Symmetric(P, :L), Hermitian, P -> Hermitian(P, :L),
+                         P -> Symmetric(view(P, r, r)), P -> Symmetric(view(P, r, r), :L),
+                         P -> Hermitian(view(P, r, r)), P -> Hermitian(view(P, r, r), :L),
+                         P -> Symmetric(view(P, v, v)), P -> Hermitian(view(P, v, v)))
+                B = copy(P)
+                W = wrap(B)
+                D = lu(Matrix(W))
+                F = lu!(W, RowMaximum())
+                @test B == P
+                @test F.p == D.p
+                @test F.U ≈ D.U
+            end
+        end
+
+        @testset "non-finite entries, $bad" for bad in (NaN, Inf, -Inf, complex(1.0, NaN))
+            N = BandedMatrix(0 => [bad, one(bad)])
+            for W in (N, view(N, 1:2, 1:2), Hermitian(complex(N), :U), Symmetric(N))
+                all(isfinite, Matrix(W)) && continue # Hermitian drops the imaginary part of the diagonal
+                # the dense reference only takes `allowsingular` from Julia 1.11
+                @test_throws ArgumentError lu!(Matrix(W), RowMaximum())
+                for allowsingular in (false, true)
+                    @test_throws ArgumentError lu!(copy(W), RowMaximum(); allowsingular)
+                end
+                @test lu!(copy(W), RowMaximum(); check=false) isa BandedMatrices.BandedLU
+            end
+            # entries of the data outside the matrix are not looked at
+            C = brand(4, 4, 1, 1)
+            C.data[1,1] = C.data[end,end] = real(bad)
+            @test issuccess(lu!(C, RowMaximum()))
+        end
+
+        @testset "singular" begin
+            S = BandedMatrix(0 => [1.0, 0, 1, 1], 1 => zeros(3))
+            @test_throws SingularException lu!(copy(S), RowMaximum())
+            @test !issuccess(lu!(copy(S), RowMaximum(); check=false))
+            @test !issuccess(lu!(copy(S), RowMaximum(); allowsingular=true))
+        end
+
+        @testset "unsupported" begin
+            for pivot in (NoPivot(), LinearAlgebra.RowNonZero()), W in (copy(A), view(copy(A), 1:8, 1:8), Symmetric(A))
+                @test_throws ArgumentError lu!(W, pivot)
+            end
+            @test_throws ArgumentError lu!(BandedMatrix{BigFloat}(A), RowMaximum())
+        end
+    end
 end
 
 end # module
