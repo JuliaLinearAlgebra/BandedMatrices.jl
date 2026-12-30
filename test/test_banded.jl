@@ -10,6 +10,15 @@ using Test
 
 include("mymatrix.jl")
 
+# counts the entries that enter a norm
+struct Counted <: Real
+    x::Float64
+end
+const normcount = Ref(0)
+LinearAlgebra.norm(a::Counted) = (normcount[] += 1; abs(a.x))
+Base.zero(::Type{Counted}) = Counted(0)
+Base.float(a::Counted) = a.x
+
 @testset "BandedMatrix" begin
     @testset "Undef BandedMatrix" begin
         @test typeof(BandedMatrix{Float64}(undef,(10,10),(1,1))) ==
@@ -462,6 +471,40 @@ include("mymatrix.jl")
             B = Matrix(A)
     	    @test opnorm(A) ≈ opnorm(B)
     	    @test cond(A) ≈ cond(B)
+        end
+
+        # opnorm(A, 1) and opnorm(A, Inf) agree exactly with the dense loops
+        same(a, b) = typeof(a) == typeof(b) && isequal(a, b)
+        for T in (Int, Float32, Float64, ComplexF64, BigFloat),
+                (m,n) in ((6,6), (30,30), (30,14), (14,30), (0,3), (3,0)),
+                (l,u) in ((1,2), (0,0), (-1,2), (2,-1), (-2,1), (40,40))
+            A = _BandedMatrix(T.(rand(-9:9, max(l+u+1,0), n)), m, l, u)
+            @test same(opnorm(A, 1), opnorm(Matrix(A), 1))
+            @test same(opnorm(A, Inf), opnorm(Matrix(A), Inf))
+        end
+        A = brand(30,30,1,1)
+        @test_throws ArgumentError opnorm(A, 3)
+        A[2,3] = NaN
+        @test isnan(opnorm(A, 1))
+        @test isnan(opnorm(A, Inf))
+        for bw in ((0,-typemax(Int)), (-typemax(Int),0), (typemax(Int),-typemax(Int)), (-typemax(Int),typemax(Int)))
+            A = BandedMatrix{Float64}(undef, (30,30), bw)
+            @test opnorm(A, 1) === opnorm(A, Inf) === 0.0
+        end
+
+        # sizes and bandwidths near typemax must not overflow the band ranges
+        M = typemax(Int)
+        A = BandedMatrix{Float64}(undef, (M,1), (M,1-M))
+        A[M,1] = 7
+        @test opnorm(A, 1) == 7
+        @test opnorm(BandedMatrix{Float64}(undef, (M,1), (0,-M)), 1) == 0
+
+        # only the entries within the bands are visited
+        A = _BandedMatrix(fill(Counted(-1), 3, 100), 100, 1, 1)
+        for p in (1, Inf)
+            normcount[] = 0
+            @test opnorm(A, p) == 3
+            @test normcount[] == 298
         end
     end
 
