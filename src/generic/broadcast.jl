@@ -138,14 +138,63 @@ copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle}) =
 # copyto!
 ##
 
+# The kernels assume that a matrix argument has the size of `dest`. A broadcast that repeats
+# one of size 1 along a dimension is instead evaluated, once, before anything is written.
+function _expanded_broadcast!(dest::AbstractMatrix{T}, bc::Broadcasted) where T
+    src = copyto!(Matrix{T}(undef, size(dest)), Broadcasted{DefaultArrayStyle{2}}(bc.f, bc.args, bc.axes))
+    l,u = bandwidths(dest)
+    for j = axes(src,2), k = axes(src,1)
+        -l ≤ j-k ≤ u || iszero(src[k,j]) || throw(BandError(dest,j-k))
+    end
+    _hasindependentstorage(dest) && return _setbands!(dest, src)
+
+    # entries may be shared or fixed, so only writing them tells whether `dest` can hold `src`
+    old = Matrix{T}(undef, size(dest))
+    for kj in CartesianIndices(old)
+        isassigned(dest, Tuple(kj)...) && (old[kj] = dest[kj])
+    end
+    try
+        _setbands!(dest, src)
+        all(kj -> isequal(dest[kj], src[kj]) || dest[kj] == src[kj], CartesianIndices(src)) ||
+            throw(ArgumentError("cannot store the broadcast in a $(typeof(dest))"))
+    catch
+        _setbands!(dest, old)
+        rethrow()
+    end
+    dest
+end
+
+# whether each entry in the bands of `A` can be set on its own
+_hasindependentstorage(A) = parent(A) === A || _hasindependentstorage(parent(A))
+_hasindependentstorage(::Union{Symmetric,Hermitian,SymTridiagonal,UnitUpperTriangular,UnitLowerTriangular}) = false
+_hasindependentstorage(V::SubArray) =
+    all(i -> i isa Integer || allunique(i), parentindices(V)) && _hasindependentstorage(parent(V))
+
+# unassigned entries of `src` are skipped
+function _setbands!(dest, src)
+    m,n = size(dest)
+    l,u = bandwidths(dest)
+    for j = 1:n, k = max(1,j-u):min(m,j+l)
+        isassigned(src, k, j) && inbands_setindex!(dest, src[k,j], k, j)
+    end
+    dest
+end
+
 _copyto!(dest_L::AbstractBandedLayout, src_L::AbstractBandedLayout, dest::AbstractMatrix, src::AbstractMatrix) =
     _banded_broadcast!(dest, identity, src, dest_L, src_L)
 
 
-function checkbroadcastband(dest, sizesrc, bndssrc)
+# For a function that is nonzero at zero, with a result of bandwidths (l,u): `dest` may only
+# omit a band that is stored by one of the sources, with bandwidths `srcbnds`, as the
+# function may vanish there. The values in that case are up to the caller to check.
+function checkbroadcastband(dest, sizesrc, (l,u), srcbnds...)
     size(dest) == sizesrc || throw(DimensionMismatch())
-    min(sizesrc[1],bndssrc[1]+1) ≤ min(bandwidth(dest,1)+1,size(dest,1))  &&
-        min(sizesrc[2],bndssrc[2]+1) ≤ min(bandwidth(dest,2)+2,size(dest,2)) || throw(BandError(dest,size(dest,2)-1))
+    isempty(dest) && return
+    m,n = sizesrc
+    for b = max(-l,1-m):min(u,n-1)
+        -bandwidth(dest,1) ≤ b ≤ bandwidth(dest,2) ||
+            any(((λ,μ),) -> -λ ≤ b ≤ μ, srcbnds) || throw(BandError(dest,b))
+    end
 end
 
 ###########
@@ -185,7 +234,7 @@ end
 
 function _banded_broadcast!(dest::AbstractMatrix, f, src::AbstractMatrix{T}, _1, _2) where T
     z = f(zero(T))
-    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, src)))
+    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, src)), bandwidths(src))
     m,n = size(dest)
     m == n == 0 && return dest
 
@@ -254,7 +303,7 @@ end
 
 function _banded_broadcast!(dest::AbstractMatrix, f, A::AbstractMatrix{T}, ::BandedColumns, ::BandedColumns) where T
     z = f(zero(T))
-    iszero(z) || checkbroadcastband(dest, size(A), bandwidths(broadcasted(f, A)))
+    iszero(z) || checkbroadcastband(dest, size(A), bandwidths(broadcasted(f, A)), bandwidths(A))
 
     m,n = size(dest)
     (m == 0 || n == 0) && return dest
@@ -311,6 +360,7 @@ end
 
 function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractMatrix}})
     (A,) = bc.args
+    size(A) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, A, MemoryLayout(typeof(dest)), MemoryLayout(typeof(A)))
 end
 
@@ -361,7 +411,7 @@ end
 
 function _banded_broadcast!(dest::AbstractMatrix, f, (src,x)::Tuple{AbstractMatrix{T},Number}, _1, _2) where {T}
     z = f(zero(T), x)
-    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, src,x)))
+    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, src,x)), bandwidths(src))
     m,n = size(dest)
     m == n == 0 && return dest
 
@@ -381,7 +431,7 @@ end
 
 function _banded_broadcast!(dest::AbstractMatrix, f, (x,src)::Tuple{Number,AbstractMatrix{T}}, _1, _2) where T
     z = f(x, zero(T))
-    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, x,src)))
+    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, x,src)), bandwidths(src))
     m,n = size(dest)
     m == n == 0 && return dest
 
@@ -399,7 +449,12 @@ function _banded_broadcast!(dest::AbstractMatrix, f, (x,src)::Tuple{Number,Abstr
     dest
 end
 
+# the data kernel tests the bands `dest` omits for zeros of `src` rather than of `f.(src)`,
+# which is only right if `f` vanishes at zero or there are no such bands
+_usedatakernel(dest, src, z) = iszero(z) || all(bandwidths(dest) .≥ bandwidths(src))
+
 function _banded_broadcast_BandedColumn!(dest, f, src, z)
+    isempty(dest) && return dest
     l,u = bandwidths(src)
     λ,μ = bandwidths(dest)
     m,n = size(src)
@@ -413,10 +468,10 @@ function _banded_broadcast_BandedColumn!(dest, f, src, z)
         fill!(view(data_d,μ+l+2:μ+λ+1,:), z)
         view(data_d,μ-u+1:μ+l+1,:) .= f.(data_s)
     elseif μ > u
-        fill!(view(data_d,1:min(μ-u,d_m),:), z)
         for b = λ+1:l
             any(!iszero, view(data_s,u+b+1,1:min(m-b,n))) && throw(BandError(dest,b))
         end
+        fill!(view(data_d,1:min(μ-u,d_m),:), z)
         view(data_d,μ-u+1:μ+λ+1,:) .= f.(view(data_s,1:u+λ+1,:))
     elseif λ > l
         for b = μ+1:u
@@ -437,9 +492,10 @@ function _banded_broadcast_BandedColumn!(dest, f, src, z)
 end
 
 function _banded_broadcast!(dest::AbstractMatrix, f, (src,x)::Tuple{AbstractMatrix{T},Number}, ::BandedColumns, ::BandedColumns) where T
-    isprimitivetype(T) || return _banded_broadcast!(dest, f, (src, x), BandedLayout(), BandedLayout())
     z = f(zero(T),x)
-    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, src,x)))
+    isprimitivetype(T) && _usedatakernel(dest, src, z) ||
+        return _banded_broadcast!(dest, f, (src, x), BandedLayout(), BandedLayout())
+    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, src,x)), bandwidths(src))
 
     f_x = Base.Fix2(f, x)
     _banded_broadcast_BandedColumn!(dest, f_x, src, z)
@@ -448,10 +504,10 @@ function _banded_broadcast!(dest::AbstractMatrix, f, (src,x)::Tuple{AbstractMatr
 end
 
 function _banded_broadcast!(dest::AbstractMatrix, f, (x, src)::Tuple{Number,AbstractMatrix{T}}, ::BandedColumns, ::BandedColumns) where T
-    isprimitivetype(T) || return _banded_broadcast!(dest, f, (x, src), BandedLayout(), BandedLayout())
-
     z = f(x, zero(T))
-    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, x,src)))
+    isprimitivetype(T) && _usedatakernel(dest, src, z) ||
+        return _banded_broadcast!(dest, f, (x, src), BandedLayout(), BandedLayout())
+    iszero(z) || checkbroadcastband(dest, size(src), bandwidths(broadcasted(f, x,src)), bandwidths(src))
 
     f_x = Base.Fix1(f, x)
     _banded_broadcast_BandedColumn!(dest, f_x, src, z)
@@ -461,11 +517,13 @@ end
 
 function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractMatrix,Number}})
     (A,x) = bc.args
+    size(A) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, (A, x), MemoryLayout(typeof(dest)), MemoryLayout(typeof(A)))
 end
 
 function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{Number,AbstractMatrix}})
     (x,A) = bc.args
+    size(A) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, (x,A), MemoryLayout(typeof(dest)), MemoryLayout(typeof(A)))
 end
 
@@ -705,12 +763,16 @@ function _right_rowvec_banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{A
 end
 
 
-copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractVector,AbstractMatrix}}) =
+function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractVector,AbstractMatrix}})
+    size(bc) == size(bc.args[2]) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, bc.args, MemoryLayout(dest), MemoryLayout.(bc.args))
+end
 
 
-copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractMatrix,AbstractVector}}) =
+function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:Tuple{AbstractMatrix,AbstractVector}})
+    size(bc) == size(bc.args[1]) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_broadcast!(dest, bc.f, bc.args, MemoryLayout(dest), MemoryLayout.(bc.args))
+end
 
 
 ################
@@ -724,8 +786,11 @@ function __banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{AbstractMatri
     z = f(zero(T), zero(V))
     bc = broadcasted(f, A, B)
     l, u = bandwidths(bc)
-    iszero(z) || checkbroadcastband(dest, size(bc), (l,u))
     m,n = size(dest)
+    # a 1×1 argument next to one the size of `dest` is just a number, and that form checks
+    # for itself. Otherwise it is expanded, which the form for numbers would not see
+    isnumber = (length(A) == 1 && size(B) == (m,n)) || (length(B) == 1 && size(A) == (m,n))
+    iszero(z) || isnumber || checkbroadcastband(dest, size(bc), (l,u))
     if size(A) ≠ (m,n)
         length(A) == 1 && return _banded_broadcast!(dest, f, (only(A), B), _1, _2[2])
         size(A,2) == 1 && return _left_colvec_banded_broadcast!(dest, f, (A,B), _1, _2)
@@ -736,7 +801,6 @@ function __banded_broadcast!(dest::AbstractMatrix, f, (A,B)::Tuple{AbstractMatri
         size(B,2) == 1 && return _right_colvec_banded_broadcast!(dest, f, (A,B), _1, _2)
         return _right_rowvec_banded_broadcast!(dest, f, (A,B), _1, _2)
     end
-
     d_l, d_u = bandwidths(dest)
     A_l, A_u = bandwidths(A)
     B_l, B_u = bandwidths(B)
@@ -828,12 +892,12 @@ function _banded_broadcast!(dest::AbstractMatrix, f, (A,B)::NTuple{2,AbstractMat
     bc = broadcasted(f, A, B)
     l, u = bandwidths(bc)
     (-u ≥ size(dest,1) || -l ≥ size(dest,2)) && return fill!(dest, z)
-    iszero(z) || checkbroadcastband(dest, size(bc), (l,u))
 
     if size(A) ≠ size(dest) || size(B) ≠ size(dest)
         # special broadcast
         return __banded_broadcast!(dest, f, (A,B), Mdest, MAB)
     end
+    iszero(z) || checkbroadcastband(dest, size(bc), (l,u), bandwidths(A), bandwidths(B))
 
     A_l,A_u = bandwidths(A)
     B_l,B_u = bandwidths(B)
@@ -895,8 +959,16 @@ function _banded_broadcast!(dest::AbstractMatrix, f, (A,B)::NTuple{2,AbstractMat
 end
 
 
-copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:NTuple{2,AbstractMatrix}}) =
-    _banded_broadcast!(dest, bc.f, bc.args, MemoryLayout(typeof(dest)), map(MemoryLayout,bc.args))
+function copyto!(dest::AbstractArray, bc::Broadcasted{BandedStyle, <:Any, <:Any, <:NTuple{2,AbstractMatrix}})
+    args = bc.args
+    full = map(A -> size(A) == size(dest), args)
+    if !all(full)
+        # with one argument the size of `dest` there are kernels that expand the other
+        any(full) && size(bc) == size(dest) && _hasindependentstorage(dest) || return _expanded_broadcast!(dest, bc)
+        args = map(A -> Base.Broadcast.broadcast_unalias(dest, A), args)
+    end
+    _banded_broadcast!(dest, bc.f, args, MemoryLayout(typeof(dest)), map(MemoryLayout,args))
+end
 
 # override copy in case data has special broadcast
 _default_banded_broadcast(bc::Broadcasted{Style}, _) where Style = Base.invoke(copy, Tuple{Broadcasted{Style}}, bc)
@@ -1138,6 +1210,7 @@ function copyto!(dest::AbstractArray{T}, bc::Broadcasted{BandedStyle, <:Any, typ
                 AbstractMatrix}}) where T
     αA,B = bc.args
     α,A = αA.args
+    size(A) == size(B) == size(dest) || return _expanded_broadcast!(dest, bc)
     _banded_muladd_data!(α, A, B, dest) && return dest
     dest ≡ B || (dest .= B)
     banded_axpy!(α, A, dest)

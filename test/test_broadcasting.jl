@@ -1,6 +1,6 @@
 module TestBroadcasting
 
-using BandedMatrices, LinearAlgebra, ArrayLayouts, FillArrays, Random, Test
+using BandedMatrices, LinearAlgebra, ArrayLayouts, FillArrays, Random, SparseArrays, Test
 import Base: BroadcastStyle
 import Base.Broadcast: broadcasted
 import BandedMatrices: BandedStyle, BandedRows, BandError, AdjOrTransStyle, AbstractBandedMatrix
@@ -918,6 +918,242 @@ isbandedresult(R, args...) = all(isbandedadjoint, args) ?
         for b in ([3.0], fill(3.0, 1, 1))
             @test C .* b == b .* C == 3Matrix(C)
             @test bandwidths(C .* b) == bandwidths(C)
+        end
+    end
+
+    @testset "expanding a matrix of size 1 along a dimension in-place" begin
+        B = BandedMatrix([2.0 3.0], (0,1))
+        for a in (B, Matrix(B)', B', BandedMatrix(fill(2.0, 1, 1), (0,0)))
+            m, n = size(a,1) == 1 ? (2, size(a,2)) : (size(a,1), 2)
+            expected = Matrix(a) .* ones(m,n)
+            for D in (BandedMatrix(zeros(m,n), (m-1,n-1)), zeros(m,n))
+                @test (D .= a) == expected
+                @test (D .= identity.(a)) == expected
+                @test (D .= 2 .* a) == 2expected
+                @test (D .= a .* 2) == 2expected
+                @test (D .= a .+ 1) == expected .+ 1
+                v = collect(1.0:m)
+                @test (D .= v .* a) == v .* expected
+                @test (D .= a .* v) == v .* expected
+            end
+        end
+
+        # neither argument has the size of the destination
+        A = BandedMatrix(fill(2.0, 1, 1), (0,0))
+        C = BandedMatrix([1.0 4.0], (0,1))
+        for (a, b) in ((A, C), (C, A), (C, C), (C, C'), (C', C))
+            m, n = length.(Base.Broadcast.combine_axes(a, b, zeros(2,2)))
+            expected = (Matrix(a) .* ones(m,n)) .* (Matrix(b) .* ones(m,n))
+            D = BandedMatrix(zeros(m,n), (m-1,n-1))
+            @test (D .= a .* b) == expected
+            @test (D .= 2 .* a .+ b) == 2 .* Matrix(a) .+ Matrix(b) .+ zeros(m,n)
+        end
+
+        # one argument of the size of the destination, the other expanded by 2 .* A .+ B
+        E = BandedMatrix([1.0 2.0; 3.0 4.0], (1,1))
+        D = BandedMatrix(zeros(2,2), (1,1))
+        @test (D .= 2 .* C .+ E) == [3.0 10.0; 5.0 12.0]
+        @test (D .= 2 .* E .+ C) == [3.0 8.0; 7.0 12.0]
+
+        # arguments which are, or are a view of, the destination
+        D = copy(E)
+        @test (D .= 2 .* view(D, 1:1, :)) == [2.0 4.0; 2.0 4.0]
+        D = copy(E)
+        @test (D .= 2 .* C .+ D) == [3.0 10.0; 5.0 12.0]
+        D = copy(E)
+        @test (D .= BandedMatrix(fill(2.0, 2, 2), (1,1)) .* view(D, 1:1, :)) == [2.0 4.0; 2.0 4.0]
+
+        # the function is called once for each entry
+        calls = Ref(0)
+        @test (zeros(2,2) .= (x -> calls[] += 1).(C)) == [1 3; 2 4]
+        @test calls[] == 4
+
+        # only the entries written to are looked at
+        D = Any[1 2 Main; 3 4 Main]
+        @test (view(D, :, 1:2) .= C) == [1 4; 1 4]
+        @test D[:,3] == [Main, Main]
+
+        # entries that do not fit in the bands throw, leaving the destination as it was
+        D = BandedMatrix([5.0 0.0; 0.0 6.0], (0,0))
+        for f in (() -> D .= C, () -> D .= 2 .* C, () -> D .= C .* 2, () -> D .= C .* C,
+                  () -> D .= [1.0, 2.0] .* C, () -> D .= 2 .* C .+ E)
+            @test_throws BandError f()
+            @test D == [5.0 0.0; 0.0 6.0]
+        end
+
+        # writes stay within the bands of an adjoint
+        for op in (adjoint, transpose)
+            D = op(BandedMatrix(Matrix{ComplexF64}(I, 2, 2), (0,0)))
+            @test (D .= BandedMatrix(zeros(1,2), (0,1))) == zeros(2,2)
+            D = op(BandedMatrix(zeros(ComplexF64, 2, 2), (1,1)))
+            @test (D .= BandedMatrix([1.0+im 2.0], (0,1))) == [1+im 2; 1+im 2]
+        end
+
+        # destinations whose entries are shared or fixed hold the result or are left alone
+        F = BandedMatrix([1.0 2.0], (0,1))
+        G = BandedMatrix(fill(3.0, 1, 2), (0,1))
+        for D in (SymTridiagonal(zeros(2), zeros(1)), Symmetric(zeros(2,2)),
+                  Symmetric(BandedMatrix(zeros(2,2), (1,1))), view(SymTridiagonal(zeros(2), zeros(1)), 1:2, 1:2),
+                  UpperTriangular(zeros(2,2)), Diagonal(zeros(2)))
+            before = Matrix(D)
+            @test_throws Exception D .= exp.(F)
+            @test_throws Exception D .= F .* 2
+            @test_throws Exception D .= Symmetric([1.0 2.0; 2.0 1.0]) .* F
+            @test D == before
+        end
+        for D in (SymTridiagonal(zeros(2), zeros(1)), Tridiagonal(zeros(1), zeros(2), zeros(1)))
+            @test (D .= G) == fill(3.0, 2, 2)
+            @test (D .= 0 .* G) == zeros(2,2)
+        end
+        @test (zeros(Float32, 2, 2) .= BandedMatrix([0.1 0.2], (0,1))) == Float32[0.1 0.2; 0.1 0.2]
+
+        P = zeros(2,2)
+        @test_throws ArgumentError view(P, [1,1], :) .= [1.0, 2.0] .* F
+        @test P == zeros(2,2)
+        D = BandedMatrices._BandedMatrix(view(zeros(3,1), :, [1,1]), 2, 1, 1)
+        @test_throws ArgumentError D .= F
+        @test D == zeros(2,2)
+
+        # destinations with independent entries need no temporary, nor are their entries read
+        n = 200
+        r = ones(1,n)
+        A = BandedMatrix(Matrix(2.0I, n, n), (0,0))
+        multiply!(D, A, r) = (D .= A .* r)
+        for D in (Diagonal(zeros(n)), Bidiagonal(zeros(n), zeros(n-1), :U), Tridiagonal(zeros(n-1), zeros(n), zeros(n-1)),
+                  Tridiagonal(zeros(n-1), zeros(n), zeros(n-1))', view(Diagonal(zeros(n)), 1:n, 1:n),
+                  UpperTriangular(zeros(n,n)), BandedMatrix(zeros(n,n), (1,1)), spzeros(n,n) + I)
+            @test multiply!(D, A, r) == A
+            @test (@allocated multiply!(D, A, r)) < n^2
+        end
+        P = Matrix{BigFloat}(undef, 2, 2)
+        view(P, [2,1], :) .= BandedMatrix(ones(2,2), (1,1)) .* [2.0 3.0]
+        @test P == [2 3; 2 3]
+
+        # nor do entries that are shared have to be assigned
+        D = SymTridiagonal(Vector{BigFloat}(undef, 2), Vector{BigFloat}(undef, 1))
+        @test (D .= BandedMatrix(ones(2,2), (1,1)) .* ones(1,2)) == ones(2,2)
+        D = SymTridiagonal(BigFloat[5, 6], BigFloat[7])
+        @test_throws ArgumentError D .= F
+        @test D == [5 7; 7 6]
+        D = SymTridiagonal(BigFloat[5, 6], Vector{BigFloat}(undef, 1))
+        @test_throws ArgumentError D .= F
+        @test D.dv == [5, 6]
+
+        # the axes of the broadcast have to be those of the destination
+        for dims in ((1,1), (3,3), (2,3)), bc in (broadcasted(exp, F), broadcasted(*, F, 2),
+                broadcasted(*, 2, F), broadcasted(*, [1.0], F), broadcasted(*, F, [1.0]), broadcasted(*, F, F))
+            for D in (zeros(dims), BandedMatrix(zeros(dims), (1,1)))
+                before = copy(D)
+                @test_throws DimensionMismatch copyto!(D, bc)
+                @test D == before
+            end
+        end
+    end
+
+    @testset "a function nonzero at zero needs every band" begin
+        plusone(a, b) = a + b + 1
+        for (m,n) in ((4,4), (3,5), (5,3))
+            A = brand(m,n,0,0)
+            M = Matrix(A)
+            # one band short, above and then below the diagonal
+            for (bnds, i) in (((m-1,n-2), n-1), ((m-2,n-1), 1-m))
+                D = BandedMatrix(zeros(m,n), bnds)
+                for f! in (D -> D .= exp.(A), D -> D .= A .+ 1, D -> D .= 1 .+ A,
+                           D -> D .= plusone.(A, A))
+                    @test_throws BandError(D, i) f!(D)
+                end
+                @test_throws BandError(D, i) D .= exp.(BandedMatrix(A')')
+            end
+            D = BandedMatrix(zeros(m,n), (m-1,n-1))
+            @test (D .= exp.(A)) == exp.(M)
+            @test (D .= A .+ 1) == M .+ 1
+            @test (D .= 1 .+ A) == 1 .+ M
+            @test (D .= plusone.(A, A)) == plusone.(M, M)
+        end
+
+        @testset "bands that transform to zero may be omitted" begin
+            # the only band above the diagonal is stored, and holds ones and a zero
+            A = BandedMatrix(0 => fill(2.0, 4), 1 => [1.0, 1.0, 1.0])
+            M = Matrix(A)
+            B = BandedMatrix([0.0 1.0; 0.0 0.0], (0,1))
+            D = BandedMatrix(zeros(Bool,2,2), (1,0))
+            @test (D .= iszero.(B)) == iszero.(Matrix(B))
+            minusone(a) = a - 1
+            D = BandedMatrix(zeros(4,4), (3,0))
+            @test_throws BandError(D, 2) D .= minusone.(A)
+            D = BandedMatrix(zeros(4,4), (3,1))
+            @test_throws BandError(D, 2) D .= minusone.(A)
+            U = BandedMatrix(0 => ones(4), 1 => ones(3), 2 => ones(2), 3 => ones(1))
+            L = BandedMatrix(U')
+            for (src, bnds) in ((U, (3,0)), (L, (0,3)))
+                D = BandedMatrix(zeros(4,4), bnds)
+                expected = minusone.(Matrix(src))
+                @test (D .= minusone.(src)) == expected
+                @test (D .= src .- 1) == expected
+                @test (D .= 1 .- src) == -expected
+                @test (D .= ((a, b) -> a + b - 2).(src, src)) == 2expected
+            end
+
+            # a stored zero is not zero after the function is applied
+            Z = BandedMatrix(0 => ones(4), 1 => zeros(3), 2 => zeros(2), 3 => zeros(1))
+            D = BandedMatrix(zeros(4,4), (3,0))
+            @test_throws BandError D .= Z .- 1
+            @test_throws BandError D .= 1 .- Z
+            @test_throws BandError D .= minusone.(Z)
+        end
+
+        @testset "a 1x1 matrix acts as a number" begin
+            f(a, b) = a + b - 1
+            A = brand(1,2,-1,-1)
+            D = brand(1,2,0,0)
+            @test (D .= f.(fill(1.0,1,1), A)) == [0 0]
+            @test (D .= f.(A, fill(1.0,1,1))) == [0 0]
+        end
+
+        @testset "dest is unchanged by a BandError" begin
+            A = BandedMatrix(0 => ones(3), -1 => ones(2), -2 => ones(1))
+            D = BandedMatrix(zeros(3,3), (0,2))
+            D.data .= 7
+            before = Matrix(D)
+            @test_throws BandError D .= A .+ 1
+            @test_throws BandError D .= 1 .+ A
+            @test Matrix(D) == before
+            # nor when the function is zero at zero
+            @test_throws BandError D .= A .* 2.0
+            @test Matrix(D) == before
+        end
+
+        @testset "a 1x1 matrix does not let the other argument lose bands" begin
+            f(a, b) = a + b - 1
+            A = BandedMatrix(fill(1.0,1,1), (0,0))
+            for (B, bnds) in ((BandedMatrix([2.0 3.0 4.0], (0,2)), (1,2)),
+                              (BandedMatrix(reshape([2.0, 3.0, 4.0],3,1), (2,0)), (2,1)))
+                D = BandedMatrix(zeros(3,3), bnds)
+                # `B` is expanded to a full matrix, which `D` cannot hold
+                @test_throws BandError D .= f.(A, B)
+                @test_throws BandError D .= f.(B, A)
+                @test iszero(D)
+            end
+            @test (brand(1,2,0,1) .= f.(A, A)) == [1 1]
+
+            # the omitted band of a smaller source may be dropped if it is transformed to zero
+            B = BandedMatrix([1.0 1.0 2.0], (0,2))
+            D = BandedMatrix(zeros(3,3), (2,1))
+            @test (D .= ((x, y) -> x * (x - y)).(B, 2.0)) == [-1 -1 0; -1 -1 0; -1 -1 0]
+        end
+
+        @testset "nothing to hold in an empty matrix" begin
+            for (m,n) in ((0,0), (0,4), (4,0))
+                A = brand(m,n,0,0)
+                D = brand(m,n,0,0)
+                @test (D .= exp.(A)) == exp.(Matrix(A))
+                @test (D .= A .+ 1) == Matrix(A) .+ 1
+            end
+            # the destination need not share the bandwidths of the source
+            A = brand(0,4,0,1)
+            D = brand(0,4,0,0)
+            @test (D .= A .+ 1) == Matrix(A) .+ 1
+            @test (D .= 1 .+ A) == Matrix(A) .+ 1
         end
     end
 end
